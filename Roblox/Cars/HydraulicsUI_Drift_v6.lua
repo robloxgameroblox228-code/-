@@ -94,17 +94,17 @@ local WAVE_HOP = {
     CYCLE_TIME = 0.32,
 }
 
--- Natural repeatable hydraulic hop. A smooth force ramp loads the suspension,
--- then releases it; no velocity-setting BodyVelocity impulse is used.
+-- Natural repeatable hydraulic hop. A smooth downward preload compresses the
+-- suspension, then releases it for a spring-driven rebound. No velocity setting.
 local HYDRA_HOP = {
-    GROUND_RAY_LENGTH = 1.75,
+    GROUND_RAY_LENGTH = 1.40,
     MIN_GROUNDED_WHEELS = 3,
     SETTLE_SPEED = 2.8,
     COOLDOWN = 1.05,
     RAMP_TIME = 0.09,
     HOLD_TIME = 0.12,
     RELEASE_TIME = 0.09,
-    LIFT_ACCEL = 50,
+    PRELOAD_ACCEL = 50,
 }
 
 local SUSPENSION = {
@@ -900,19 +900,19 @@ local function runNaturalHydraHop(chassis)
     attachment.Parent = chassis
     hydraAttachment = attachment
 
-    local lift = Instance.new("VectorForce")
-    lift.Name = "Tune_Hydra"
-    lift.Attachment0 = attachment
-    lift.RelativeTo = Enum.ActuatorRelativeTo.World
-    lift.ApplyAtCenterOfMass = true
-    lift.Force = Vector3.zero
-    lift.Parent = chassis
-    hydraForce = lift
+    local preload = Instance.new("VectorForce")
+    preload.Name = "Tune_Hydra"
+    preload.Attachment0 = attachment
+    preload.RelativeTo = Enum.ActuatorRelativeTo.World
+    preload.ApplyAtCenterOfMass = true
+    preload.Force = Vector3.zero
+    preload.Parent = chassis
+    hydraForce = preload
 
     local totalTime = HYDRA_HOP.RAMP_TIME + HYDRA_HOP.HOLD_TIME + HYDRA_HOP.RELEASE_TIME
     local startTime = os.clock()
 
-    while isHydraOn and hydraCar and hydraForce == lift and lift.Parent do
+    while isHydraOn and hydraCar and hydraForce == preload and preload.Parent do
         if getVehicle() ~= hydraCar or not chassis.Parent then break end
 
         local elapsed = os.clock() - startTime
@@ -928,18 +928,18 @@ local function runNaturalHydraHop(chassis)
             envelope = 1 - smooth01(releaseElapsed / HYDRA_HOP.RELEASE_TIME)
         end
 
-        -- Extra acceleration is applied smoothly through the center of mass.
-        -- The wheels/springs take the load first; the body then rebounds naturally.
-        lift.Force = Vector3.new(0, mass * HYDRA_HOP.LIFT_ACCEL * envelope, 0)
+        -- Smooth downward preload increases spring compression; release lets the
+        -- measured suspension stiffness produce the rebound instead of a velocity snap.
+        preload.Force = Vector3.new(0, -mass * HYDRA_HOP.PRELOAD_ACCEL * envelope, 0)
         task.wait()
     end
 
-    if lift and lift.Parent then
-        lift.Force = Vector3.zero
-        lift:Destroy()
+    if preload and preload.Parent then
+        preload.Force = Vector3.zero
+        preload:Destroy()
     end
     if attachment and attachment.Parent then attachment:Destroy() end
-    if hydraForce == lift then hydraForce = nil end
+    if hydraForce == preload then hydraForce = nil end
     if hydraAttachment == attachment then hydraAttachment = nil end
 end
 
