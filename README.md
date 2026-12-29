@@ -13,6 +13,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-c
 - `Q` — Aim Lock
 - `E` — SpinBot
 - `R` — Auto Shoot
+- `T` — SpeedHack toggle
 - `RightShift` — show/hide menu
 - Drag the menu by its header.
 
@@ -21,7 +22,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-c
 - Target selection by screen-center FOV.
 - Optional team and line-of-sight checks.
 - Camera aim lock with smoothing.
-- SpinBot with adjustable speed.
+- SpinBot with adjustable rotation speed.
+- SpeedHack toggle with adjustable client-side WalkSpeed (16–300).
 - Auto Shoot while a target is selected.
 - Adjustable FOV and unload button.
 
