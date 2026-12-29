@@ -80,7 +80,7 @@ if not ok then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 local Panel = Instance.new("Frame")
 Panel.Name = "Main"
 Panel.Size = UDim2.fromOffset(292, 508)
-Panel.Position = UDim2.new(0, 28, 0.5, -208)
+Panel.Position = UDim2.new(0, 28, 0.5, -254)
 Panel.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
 Panel.BorderSizePixel = 0
 Panel.Parent = ScreenGui
@@ -227,9 +227,9 @@ refreshers[#refreshers + 1] = toggleButton("SPINBOT       [E]", 162, function() 
 refreshers[#refreshers + 1] = toggleButton("TEAM CHECK", 202, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("WALL CHECK", 242, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("SPEEDHACK     [T]", 282, function() return Config.SpeedHack end, function(v) setSpeed(v) end)
-refreshers[#refreshers + 1] = makeSlider("AIM FOV", 326, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
-refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 372, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
-refreshers[#refreshers + 1] = makeSlider("MOVE SPEED", 418, 16, 300, function() return Config.MoveSpeed end, function(v) Config.MoveSpeed = v; if Config.SpeedHack then local _, h = getCharacter(LocalPlayer); if h then h.WalkSpeed = v end end end)
+refreshers[#refreshers + 1] = makeSlider("WALKSPEED", 326, 16, 300, function() return Config.MoveSpeed end, function(v) Config.MoveSpeed = v; if Config.SpeedHack then local _, h = getCharacter(LocalPlayer); if h then h.WalkSpeed = v end end end)
+refreshers[#refreshers + 1] = makeSlider("AIM FOV", 372, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
+refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 418, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
 
 local renderConnection
 local unload = makeButton("UNLOAD / REMOVE", 466, 28)
@@ -388,4 +388,4 @@ renderConnection = RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-print("[VOID HvH] Loaded | Q Aim | E Spin | R Auto Shoot | T Speed | RightShift Menu")
+print("[VOID HvH] Loaded | T SpeedHack | WALKSPEED slider 16-300 | Q Aim | E Spin | R Auto Shoot | RightShift Menu")
