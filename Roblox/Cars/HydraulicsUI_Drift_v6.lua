@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HYDROCONTROLS1"
+local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HYDROPOWER2"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1345,15 +1345,18 @@ local hydroBounceThread = nil
 local hydroUiConnections = {}
 local hydroHeartbeatConnection = nil
 
+local hydroPower = 1.35
+local HYDRO_MAX_TOTAL_OFFSET = 0.70
+
 local HYDRO_POSES = {
-    NOSE_UP = {label = "NOSE UP", values = {FL = 0.20, FR = 0.20, RL = -0.08, RR = -0.08}},
-    REAR_UP = {label = "REAR UP", values = {FL = -0.08, FR = -0.08, RL = 0.20, RR = 0.20}},
-    LEFT_TILT = {label = "LEFT TILT", values = {FL = 0.18, FR = -0.10, RL = 0.18, RR = -0.10}},
-    RIGHT_TILT = {label = "RIGHT TILT", values = {FL = -0.10, FR = 0.18, RL = -0.10, RR = 0.18}},
-    THREE_WHEEL = {label = "3-WHEEL", values = {FL = 0.25, FR = -0.07, RL = -0.07, RR = -0.07}},
-    DIAGONAL = {label = "DIAGONAL", values = {FL = 0.18, FR = -0.10, RL = -0.10, RR = 0.18}},
-    LOWRIDER = {label = "LOWRIDER", values = {FL = -0.18, FR = -0.18, RL = -0.18, RR = -0.18}},
-    HIGH_RIDE = {label = "HIGH RIDE", values = {FL = 0.16, FR = 0.16, RL = 0.16, RR = 0.16}},
+    NOSE_UP = {label = "NOSE UP", values = {FL = 0.56, FR = 0.56, RL = -0.34, RR = -0.34}},
+    REAR_UP = {label = "REAR UP", values = {FL = -0.34, FR = -0.34, RL = 0.56, RR = 0.56}},
+    LEFT_TILT = {label = "LEFT TILT", values = {FL = 0.56, FR = -0.35, RL = 0.56, RR = -0.35}},
+    RIGHT_TILT = {label = "RIGHT TILT", values = {FL = -0.35, FR = 0.56, RL = -0.35, RR = 0.56}},
+    THREE_WHEEL = {label = "3-WHEEL", values = {FL = 0.65, FR = -0.38, RL = -0.38, RR = -0.38}},
+    DIAGONAL = {label = "DIAGONAL", values = {FL = 0.58, FR = -0.36, RL = -0.36, RR = 0.58}},
+    LOWRIDER = {label = "LOWRIDER", values = {FL = -0.48, FR = -0.48, RL = -0.48, RR = -0.48}},
+    HIGH_RIDE = {label = "HIGH RIDE", values = {FL = 0.48, FR = 0.48, RL = 0.48, RR = 0.48}},
 }
 
 local hydroButton = Instance.new("TextButton")
@@ -1377,8 +1380,8 @@ hydroButtonStroke.Parent = hydroButton
 
 local hydroPanel = Instance.new("Frame")
 hydroPanel.Name = "HydroControlsPanel"
-hydroPanel.Size = UDim2.new(0, 232, 0, 276)
-hydroPanel.Position = UDim2.new(0, 250, 0.5, -138)
+hydroPanel.Size = UDim2.new(0, 232, 0, 335)
+hydroPanel.Position = UDim2.new(0, 250, 0.5, -167)
 hydroPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
 hydroPanel.BorderSizePixel = 0
 hydroPanel.Visible = false
@@ -1430,19 +1433,25 @@ hydroStatus.Parent = hydroPanel
 Instance.new("UICorner", hydroStatus).CornerRadius = UDim.new(0, 5)
 
 local hydroModeButtons = {}
+local function getHydroModeLabel(name)
+    local pose = HYDRO_POSES[name]
+    if pose then return pose.label end
+    if name == "BOUNCE" then return "HYDRO BOUNCE" end
+    if name == "STREET_DANCE" then return "STREET DANCE" end
+    if name == "JACKHAMMER" then return "JACKHAMMER" end
+    return tostring(name)
+end
+
 local function updateHydroButtons()
     for name, button in pairs(hydroModeButtons) do
         local active = hydroMode == name
         button.BackgroundColor3 = active and Color3.fromRGB(0, 115, 126) or Color3.fromRGB(34, 46, 51)
         button.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(220, 232, 234)
-        local pose = HYDRO_POSES[name]
-        button.Text = (active and "● " or "") .. (pose and pose.label or "BOUNCE")
+        button.Text = (active and "● " or "") .. getHydroModeLabel(name)
     end
-    if hydroMode == "BOUNCE" then
-        hydroStatus.Text = "BOUNCE • АКТИВЕН"
-    elseif hydroMode and HYDRO_POSES[hydroMode] then
-        hydroStatus.Text = HYDRO_POSES[hydroMode].label .. " • АКТИВЕН"
-    elseif hydroMode == nil then
+    if hydroMode then
+        hydroStatus.Text = getHydroModeLabel(hydroMode) .. " • АКТИВЕН"
+    else
         hydroStatus.Text = "ГОТОВ • ВЫБЕРИ РЕЖИМ"
     end
 end
@@ -1484,15 +1493,26 @@ local function getHydroSpringMap(car)
     return result
 end
 
+local function scaleHydroPulse(value)
+    local powered = value * hydroPower
+    local minPulse = -HYDRO_MAX_TOTAL_OFFSET - selectedSuspensionOffset
+    local maxPulse = HYDRO_MAX_TOTAL_OFFSET - selectedSuspensionOffset
+    return math.clamp(powered, minPulse, maxPulse)
+end
+
 local function hydroTransition(target, duration, generation, car, springMap)
     local from = {FL = hydroCurrentPose.FL, FR = hydroCurrentPose.FR, RL = hydroCurrentPose.RL, RR = hydroCurrentPose.RR}
+    local scaledTarget = {}
+    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
+        scaledTarget[wheelName] = scaleHydroPulse(target[wheelName] or 0)
+    end
     local started = os.clock()
     while true do
         if generation ~= hydroGeneration or suspensionCar ~= car then return false end
         local alpha = math.clamp((os.clock() - started) / duration, 0, 1)
         local eased = alpha * alpha * (3 - 2 * alpha)
         for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-            local value = from[wheelName] + ((target[wheelName] or 0) - from[wheelName]) * eased
+            local value = from[wheelName] + (scaledTarget[wheelName] - from[wheelName]) * eased
             hydroCurrentPose[wheelName] = value
             suspensionPulses[springMap[wheelName]] = value
         end
@@ -1575,7 +1595,7 @@ local function toggleHydroMode(name)
     end
 
     local target = HYDRO_POSES[name] and HYDRO_POSES[name].values
-    if not target and name ~= "BOUNCE" then return end
+    if not target and name ~= "BOUNCE" and name ~= "STREET_DANCE" and name ~= "JACKHAMMER" then return end
 
     hydroGeneration += 1
     local generation = hydroGeneration
@@ -1588,18 +1608,43 @@ local function toggleHydroMode(name)
     hydroSprings = springMap
     updateHydroButtons()
 
+    local jackUp = {FL = 0.62, FR = 0.62, RL = 0.62, RR = 0.62}
+    local jackDown = {FL = -0.44, FR = -0.44, RL = -0.44, RR = -0.44}
+    local patterns = {
+        BOUNCE = {
+            poses = {HYDRO_POSES.NOSE_UP.values, HYDRO_POSES.REAR_UP.values},
+            duration = 0.24, pause = 0.035,
+        },
+        STREET_DANCE = {
+            poses = {
+                HYDRO_POSES.THREE_WHEEL.values,
+                HYDRO_POSES.LEFT_TILT.values,
+                HYDRO_POSES.DIAGONAL.values,
+                HYDRO_POSES.RIGHT_TILT.values,
+            },
+            duration = 0.22, pause = 0.035,
+        },
+        JACKHAMMER = {
+            poses = {jackUp, jackDown},
+            duration = 0.16, pause = 0.025,
+        },
+    }
+
     hydroAnimationThread = task.spawn(function()
-        local initialTarget = target or HYDRO_POSES.NOSE_UP.values
-        if not hydroTransition(initialTarget, 0.38, generation, car, springMap) then return end
-        if name == "BOUNCE" then
-            local front = HYDRO_POSES.NOSE_UP.values
-            local rear = HYDRO_POSES.REAR_UP.values
+        local pattern = patterns[name]
+        local initialTarget = target
+            or (name == "JACKHAMMER" and jackUp)
+            or (name == "STREET_DANCE" and HYDRO_POSES.THREE_WHEEL.values)
+            or HYDRO_POSES.NOSE_UP.values
+        if not hydroTransition(initialTarget, 0.28, generation, car, springMap) then return end
+
+        if pattern then
             hydroBounceThread = task.spawn(function()
-                local frontNext = false
-                while generation == hydroGeneration and hydroMode == "BOUNCE" do
-                    frontNext = not frontNext
-                    if not hydroTransition(frontNext and front or rear, 0.34, generation, car, springMap) then break end
-                    task.wait(0.10)
+                local index = 0
+                while generation == hydroGeneration and hydroMode == name do
+                    index = (index % #pattern.poses) + 1
+                    if not hydroTransition(pattern.poses[index], pattern.duration, generation, car, springMap) then break end
+                    task.wait(pattern.pause)
                 end
             end)
         end
@@ -1629,6 +1674,16 @@ hydroUiConnections[#hydroUiConnections + 1] = bounceButton.MouseButton1Click:Con
     toggleHydroMode("BOUNCE")
 end)
 
+local danceButton = createHydroModeButton("STREET_DANCE", "STREET DANCE", 10, 231, 102)
+hydroUiConnections[#hydroUiConnections + 1] = danceButton.MouseButton1Click:Connect(function()
+    toggleHydroMode("STREET_DANCE")
+end)
+
+local jackhammerButton = createHydroModeButton("JACKHAMMER", "JACKHAMMER", 120, 231, 102)
+hydroUiConnections[#hydroUiConnections + 1] = jackhammerButton.MouseButton1Click:Connect(function()
+    toggleHydroMode("JACKHAMMER")
+end)
+
 local resetHydroButton = Instance.new("TextButton")
 resetHydroButton.Size = UDim2.new(0, 102, 0, 27)
 resetHydroButton.Position = UDim2.new(0, 120, 0, 198)
@@ -1645,14 +1700,90 @@ hydroUiConnections[#hydroUiConnections + 1] = resetHydroButton.MouseButton1Click
     stopHydroControls("ПОДВЕСКА В НУЛЕ", true)
 end)
 
+local hydroPowerLabel = Instance.new("TextLabel")
+hydroPowerLabel.Size = UDim2.new(1, -20, 0, 15)
+hydroPowerLabel.Position = UDim2.new(0, 10, 0, 266)
+hydroPowerLabel.BackgroundTransparency = 1
+hydroPowerLabel.TextColor3 = Color3.fromRGB(205, 225, 226)
+hydroPowerLabel.Font = Enum.Font.GothamBold
+hydroPowerLabel.TextSize = 9
+hydroPowerLabel.TextXAlignment = Enum.TextXAlignment.Left
+hydroPowerLabel.ZIndex = 26
+hydroPowerLabel.Parent = hydroPanel
+
+local hydroPowerTrack = Instance.new("TextButton")
+hydroPowerTrack.Name = "HydroPowerSlider"
+hydroPowerTrack.Size = UDim2.new(1, -20, 0, 8)
+hydroPowerTrack.Position = UDim2.new(0, 10, 0, 287)
+hydroPowerTrack.BackgroundColor3 = Color3.fromRGB(55, 67, 72)
+hydroPowerTrack.BorderSizePixel = 0
+hydroPowerTrack.Text = ""
+hydroPowerTrack.AutoButtonColor = false
+hydroPowerTrack.ZIndex = 26
+hydroPowerTrack.Parent = hydroPanel
+Instance.new("UICorner", hydroPowerTrack).CornerRadius = UDim.new(1, 0)
+
+local hydroPowerFill = Instance.new("Frame")
+hydroPowerFill.BackgroundColor3 = Color3.fromRGB(0, 205, 215)
+hydroPowerFill.BorderSizePixel = 0
+hydroPowerFill.ZIndex = 27
+hydroPowerFill.Parent = hydroPowerTrack
+Instance.new("UICorner", hydroPowerFill).CornerRadius = UDim.new(1, 0)
+
+local hydroPowerKnob = Instance.new("Frame")
+hydroPowerKnob.Size = UDim2.new(0, 14, 0, 14)
+hydroPowerKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+hydroPowerKnob.BackgroundColor3 = Color3.fromRGB(245, 250, 250)
+hydroPowerKnob.BorderSizePixel = 0
+hydroPowerKnob.ZIndex = 28
+hydroPowerKnob.Parent = hydroPowerTrack
+Instance.new("UICorner", hydroPowerKnob).CornerRadius = UDim.new(1, 0)
+
+local function refreshHydroPowerUI()
+    local alpha = math.clamp((hydroPower - 0.75) / 0.75, 0, 1)
+    hydroPowerFill.Size = UDim2.new(alpha, 0, 1, 0)
+    hydroPowerKnob.Position = UDim2.new(alpha, 0, 0.5, 0)
+    hydroPowerLabel.Text = "HYDRO POWER: " .. tostring(math.floor(hydroPower * 100 + 0.5)) .. "%"
+end
+refreshHydroPowerUI()
+
+local hydroPowerDragging = false
+local function setHydroPowerFromX(x)
+    local width = hydroPowerTrack.AbsoluteSize.X
+    if width <= 0 then return end
+    local alpha = math.clamp((x - hydroPowerTrack.AbsolutePosition.X) / width, 0, 1)
+    hydroPower = 0.75 + alpha * 0.75
+    refreshHydroPowerUI()
+end
+
+local function beginHydroPowerDrag(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        hydroPowerDragging = true
+        setHydroPowerFromX(input.Position.X)
+    end
+end
+
+hydroUiConnections[#hydroUiConnections + 1] = hydroPowerTrack.InputBegan:Connect(beginHydroPowerDrag)
+hydroUiConnections[#hydroUiConnections + 1] = hydroPowerKnob.InputBegan:Connect(beginHydroPowerDrag)
+hydroUiConnections[#hydroUiConnections + 1] = UIS.InputChanged:Connect(function(input)
+    if hydroPowerDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        setHydroPowerFromX(input.Position.X)
+    end
+end)
+hydroUiConnections[#hydroUiConnections + 1] = UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        hydroPowerDragging = false
+    end
+end)
+
 local hydroHint = Instance.new("TextLabel")
-hydroHint.Size = UDim2.new(1, -20, 0, 25)
-hydroHint.Position = UDim2.new(0, 10, 0, 236)
+hydroHint.Size = UDim2.new(1, -20, 0, 18)
+hydroHint.Position = UDim2.new(0, 10, 0, 307)
 hydroHint.BackgroundTransparency = 1
-hydroHint.Text = "НА МЕСТЕ • ОДИН РЕЖИМ ЗА РАЗ"
+hydroHint.Text = "СТОЯ • POWER 75–150% • RESET ДЛЯ СБРОСА"
 hydroHint.TextColor3 = Color3.fromRGB(125, 145, 150)
 hydroHint.Font = Enum.Font.Gotham
-hydroHint.TextSize = 8
+hydroHint.TextSize = 7
 hydroHint.ZIndex = 26
 hydroHint.Parent = hydroPanel
 
