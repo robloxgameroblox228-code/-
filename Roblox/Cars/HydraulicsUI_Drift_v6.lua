@@ -15,7 +15,7 @@ local Workspace = game:GetService("Workspace")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.3.1-NATURAL-PRELOAD"
+local HYDRAULICS_BUILD = "SL-2026.12.29.4.0-LIFT-HOP-ARMED-STUNTS"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -49,6 +49,7 @@ local btnStuntOpen, btnBackflip, btnFrontflip, btnBarrelLeft, btnBarrelRight, bt
 local toggleStuntPanel
 local isStuntOn, isAirBrakeOn = false, false
 local stuntCar, stuntCoroutine, stuntMode = nil, nil, nil
+local armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
 local stuntAttachment, stuntTorque = nil, nil
 local airBrakeCar, airBrakeAttachment, airBrakeTorque = nil, nil, nil
 local isStuntPanelOpen = false
@@ -94,17 +95,17 @@ local WAVE_HOP = {
     CYCLE_TIME = 0.32,
 }
 
--- Natural repeatable hydraulic hop. A smooth downward preload compresses the
--- suspension, then releases it for a spring-driven rebound. No velocity setting.
+-- Repeatable hydraulic lift pulse. The actuator compensates gravity and adds
+-- a short, smooth upward acceleration so the chassis actually leaves the ground.
 local HYDRA_HOP = {
-    GROUND_RAY_LENGTH = 1.40,
-    MIN_GROUNDED_WHEELS = 3,
-    SETTLE_SPEED = 2.8,
+    GROUND_RAY_LENGTH = 1.55,
+    MIN_GROUNDED_WHEELS = 2,
+    SETTLE_SPEED = 3.2,
     COOLDOWN = 1.05,
-    RAMP_TIME = 0.09,
+    RAMP_TIME = 0.07,
     HOLD_TIME = 0.12,
-    RELEASE_TIME = 0.09,
-    PRELOAD_ACCEL = 50,
+    RELEASE_TIME = 0.07,
+    LIFT_ACCEL = 65,
 }
 
 local SUSPENSION = {
@@ -125,7 +126,7 @@ local SUSPENSION_TUNING = {
 -- Air stunts are torque-controlled and only engage after all four wheels lose ground contact.
 -- Values are based on the measured 34.52 assembly mass and 6.479 x 4.286 x 16.679 chassis.
 local STUNT = {
-    GROUND_RAY_LENGTH = 1.55,
+    GROUND_RAY_LENGTH = 1.20,
     MIN_AIR_SPEED = 8,
     MAX_ANGULAR_RATE = 3.2,
     MAX_ANGULAR_ACCEL = 4.8,
@@ -515,16 +516,24 @@ local function updateButtons()
         Color3.fromRGB(255, 110, 35), Color3.fromRGB(75, 35, 25))
     updateOneButton(btnWaveHop, "↗ ЗАД → ПЕРЕД", isWaveHopOn,
         Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
-    updateOneButton(btnBackflip, "↶ BACKFLIP", isStuntOn and stuntMode == "BACKFLIP",
-        Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
-    updateOneButton(btnFrontflip, "↷ FRONTFLIP", isStuntOn and stuntMode == "FRONTFLIP",
-        Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
-    updateOneButton(btnBarrelLeft, "⟲ БОЧКА L", isStuntOn and stuntMode == "BARREL LEFT",
-        Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
-    updateOneButton(btnBarrelRight, "⟳ БОЧКА R", isStuntOn and stuntMode == "BARREL RIGHT",
-        Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
-    updateOneButton(btnYaw360, "↻ 360° YAW", isStuntOn and stuntMode == "360 YAW",
-        Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
+    local function updateStuntButton(button, label, mode)
+        if not button then return end
+        local active = isStuntOn and stuntMode == mode
+        local armed = armedStuntMode == mode
+        if armed then
+            button.Text = label .. " • ОЖИДАНИЕ"
+            button.BackgroundColor3 = Color3.fromRGB(255, 190, 80)
+            button.TextColor3 = Color3.fromRGB(25, 20, 15)
+        else
+            updateOneButton(button, label, active,
+                Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
+        end
+    end
+    updateStuntButton(btnBackflip, "↶ BACKFLIP", "BACKFLIP")
+    updateStuntButton(btnFrontflip, "↷ FRONTFLIP", "FRONTFLIP")
+    updateStuntButton(btnBarrelLeft, "⟲ БОЧКА L", "BARREL LEFT")
+    updateStuntButton(btnBarrelRight, "⟳ БОЧКА R", "BARREL RIGHT")
+    updateStuntButton(btnYaw360, "↻ 360° YAW", "360 YAW")
     updateOneButton(btnAirBrake, "🛬 AIR BRAKE", isAirBrakeOn,
         Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
 end
@@ -697,6 +706,7 @@ local function stopStunt(cancelThread)
     destroyTorqueActuator(stuntAttachment, stuntTorque)
     stuntAttachment, stuntTorque = nil, nil
     stuntCar, stuntCoroutine, stuntMode = nil, nil, nil
+    armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
     updateButtons()
 end
 
@@ -758,6 +768,7 @@ local function startAirStunt(name, axisName, direction)
         1
     )
 
+    armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
     stuntCar = car
     stuntMode = name
     isStuntOn = true
@@ -833,6 +844,44 @@ local function startAirStunt(name, axisName, direction)
             updateButtons()
         end
     end)
+end
+
+local function requestAirStunt(name, axisName, direction)
+    if isStuntOn then
+        warn("[HydraulicsUI] Сначала дождись завершения текущего трюка.")
+        return
+    end
+
+    if armedStuntMode == name then
+        armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
+        updateButtons()
+        return
+    end
+
+    local car = getVehicle()
+    if not car then
+        warn("[HydraulicsUI] Для трюка нужно сидеть за рулём.")
+        return
+    end
+
+    local chassis = getChassis(car)
+    if not chassis then
+        warn("[HydraulicsUI] Не удалось определить корпус машины.")
+        return
+    end
+
+    local velocity = chassis.AssemblyLinearVelocity
+    if isVehicleAirborne(car) and velocity.Magnitude >= STUNT.MIN_AIR_SPEED then
+        startAirStunt(name, axisName, direction)
+        return
+    end
+
+    armedStuntCar = car
+    armedStuntMode = name
+    armedStuntAxis = axisName
+    armedStuntDirection = direction
+    updateButtons()
+    warn("[HydraulicsUI] Трюк выбран. Он запустится автоматически, когда все 4 колеса оторвутся от земли.")
 end
 
 local function toggleAirBrake()
@@ -928,9 +977,10 @@ local function runNaturalHydraHop(chassis)
             envelope = 1 - smooth01(releaseElapsed / HYDRA_HOP.RELEASE_TIME)
         end
 
-        -- Smooth downward preload increases spring compression; release lets the
-        -- measured suspension stiffness produce the rebound instead of a velocity snap.
-        preload.Force = Vector3.new(0, -mass * HYDRA_HOP.PRELOAD_ACCEL * envelope, 0)
+        -- Compensate gravity while pulsing, then add a controlled upward acceleration.
+        -- The smooth envelope avoids an abrupt velocity/CFrame snap.
+        local upwardAcceleration = Workspace.Gravity + HYDRA_HOP.LIFT_ACCEL
+        preload.Force = Vector3.new(0, mass * upwardAcceleration * envelope, 0)
         task.wait()
     end
 
@@ -1346,6 +1396,20 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function()
             end
         end
     end
+    if armedStuntMode then
+        if not v or v ~= armedStuntCar then
+            armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
+            updateButtons()
+        else
+            local armedChassis = getChassis(v)
+            if armedChassis and isVehicleAirborne(v)
+                and armedChassis.AssemblyLinearVelocity.Magnitude >= STUNT.MIN_AIR_SPEED then
+                local mode, axis, direction = armedStuntMode, armedStuntAxis, armedStuntDirection
+                armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
+                startAirStunt(mode, axis, direction)
+            end
+        end
+    end
     if isAirBrakeOn then updateAirBrake() end
 end)
 
@@ -1397,7 +1461,7 @@ syncMenuPosition()
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 20)
 Title.BackgroundTransparency = 1
-Title.Text = "ГИДРАВЛИКА • NATURAL HOP v3.1"
+Title.Text = "ГИДРАВЛИКА • LIFT HOP v3.2"
 Title.TextColor3 = Color3.fromRGB(150, 150, 150)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 10
@@ -1766,7 +1830,7 @@ local StuntTitle = Instance.new("TextLabel")
 StuntTitle.Size = UDim2.new(1, -28, 0, 24)
 StuntTitle.Position = UDim2.new(0, 8, 0, 3)
 StuntTitle.BackgroundTransparency = 1
-StuntTitle.Text = "STUNT LAB • AIR PHYSICS"
+StuntTitle.Text = "STUNT LAB • AIR PHYSICS / ARMED"
 StuntTitle.TextColor3 = Color3.fromRGB(255, 185, 90)
 StuntTitle.Font = Enum.Font.GothamBold
 StuntTitle.TextSize = 10
@@ -1805,19 +1869,19 @@ local function createStuntButton(text, yPos, callback)
 end
 
 btnBackflip = createStuntButton("↶ BACKFLIP • ВЫКЛ", 32, function()
-    startAirStunt("BACKFLIP", "pitch", 1)
+    requestAirStunt("BACKFLIP", "pitch", 1)
 end)
 btnFrontflip = createStuntButton("↷ FRONTFLIP • ВЫКЛ", 63, function()
-    startAirStunt("FRONTFLIP", "pitch", -1)
+    requestAirStunt("FRONTFLIP", "pitch", -1)
 end)
 btnBarrelLeft = createStuntButton("⟲ БОЧКА L • ВЫКЛ", 94, function()
-    startAirStunt("BARREL LEFT", "roll", 1)
+    requestAirStunt("BARREL LEFT", "roll", 1)
 end)
 btnBarrelRight = createStuntButton("⟳ БОЧКА R • ВЫКЛ", 125, function()
-    startAirStunt("BARREL RIGHT", "roll", -1)
+    requestAirStunt("BARREL RIGHT", "roll", -1)
 end)
 btnYaw360 = createStuntButton("↻ 360° YAW • ВЫКЛ", 156, function()
-    startAirStunt("360 YAW", "yaw", 1)
+    requestAirStunt("360 YAW", "yaw", 1)
 end)
 btnAirBrake = createStuntButton("🛬 AIR BRAKE • ВЫКЛ", 187, toggleAirBrake)
 
@@ -1825,7 +1889,7 @@ local StuntHint = Instance.new("TextLabel")
 StuntHint.Size = UDim2.new(1, -16, 0, 35)
 StuntHint.Position = UDim2.new(0, 8, 0, 218)
 StuntHint.BackgroundTransparency = 1
-StuntHint.Text = "AIR ONLY • 4 WHEELS OFF GROUND\nRotation uses bounded physical torque"
+StuntHint.Text = "SELECT A TRICK BEFORE TAKEOFF\nIt starts when all 4 wheels leave the ground"
 StuntHint.TextColor3 = Color3.fromRGB(155, 155, 155)
 StuntHint.Font = Enum.Font.Gotham
 StuntHint.TextSize = 8
