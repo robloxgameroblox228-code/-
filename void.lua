@@ -1,7 +1,7 @@
 --[[
     VOID HvH | Roblox executor client
     Intended only for private HvH servers where client-side PvP tools are permitted.
-    Keys: Q = Aim Lock, E = Spin, R = Auto Shoot, T = Speed, N = Noclip, RightShift = Menu
+    Controls: menu buttons and sliders only
 ]]
 
 local Players = game:GetService("Players")
@@ -221,13 +221,13 @@ end
 
 local setSpin, setSpeed, setNoClip
 local refreshers = {}
-refreshers[#refreshers + 1] = toggleButton("AIM LOCK      [Q]", 82, function() return Config.AimLock end, function(v) Config.AimLock = v end)
-refreshers[#refreshers + 1] = toggleButton("AUTO SHOOT    [R]", 122, function() return Config.AutoShoot end, function(v) Config.AutoShoot = v end)
-refreshers[#refreshers + 1] = toggleButton("SPINBOT       [E]", 162, function() return Config.SpinBot end, function(v) setSpin(v) end)
+refreshers[#refreshers + 1] = toggleButton("AIM LOCK", 82, function() return Config.AimLock end, function(v) Config.AimLock = v end)
+refreshers[#refreshers + 1] = toggleButton("AUTO SHOOT", 122, function() return Config.AutoShoot end, function(v) Config.AutoShoot = v end)
+refreshers[#refreshers + 1] = toggleButton("SPINBOT", 162, function() return Config.SpinBot end, function(v) setSpin(v) end)
 refreshers[#refreshers + 1] = toggleButton("TEAM CHECK", 202, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("WALL CHECK", 242, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
-refreshers[#refreshers + 1] = toggleButton("SPEEDHACK     [T]", 282, function() return Config.SpeedHack end, function(v) setSpeed(v) end)
-refreshers[#refreshers + 1] = toggleButton("NOCLIP        [N]", 322, function() return Config.NoClip end, function(v) setNoClip(v) end)
+refreshers[#refreshers + 1] = toggleButton("SPEEDHACK", 282, function() return Config.SpeedHack end, function(v) setSpeed(v) end)
+refreshers[#refreshers + 1] = toggleButton("NOCLIP", 322, function() return Config.NoClip end, function(v) setNoClip(v) end)
 refreshers[#refreshers + 1] = makeSlider("WALKSPEED", 366, 16, 300, function() return Config.MoveSpeed end, function(v) Config.MoveSpeed = v; if Config.SpeedHack then local _, h = getCharacter(LocalPlayer); if h then h.WalkSpeed = v end end end)
 refreshers[#refreshers + 1] = makeSlider("AIM FOV", 412, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
 refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 458, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
@@ -342,17 +342,6 @@ LocalPlayer.CharacterAdded:Connect(function()
     if Config.NoClip then setNoClip(true) end
 end)
 
-UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then Panel.Visible = not Panel.Visible
-    elseif input.KeyCode == Enum.KeyCode.Q then Config.AimLock = not Config.AimLock
-    elseif input.KeyCode == Enum.KeyCode.E then setSpin(not Config.SpinBot)
-    elseif input.KeyCode == Enum.KeyCode.R then Config.AutoShoot = not Config.AutoShoot
-    elseif input.KeyCode == Enum.KeyCode.T then setSpeed(not Config.SpeedHack)
-    elseif input.KeyCode == Enum.KeyCode.N then setNoClip(not Config.NoClip) end
-    for _, refresh in ipairs(refreshers) do pcall(refresh) end
-end)
-
 local function clickFire()
     if typeof(mouse1click) == "function" then
         local ok = pcall(mouse1click)
@@ -439,4 +428,4 @@ renderConnection = RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-print("[VOID HvH] Loaded | T Speed | N Noclip | WALKSPEED 16-300 | Q Aim | E Spin | R Auto Shoot | RightShift Menu")
+print("[VOID HvH] Loaded | Menu controls only | No keyboard binds")
