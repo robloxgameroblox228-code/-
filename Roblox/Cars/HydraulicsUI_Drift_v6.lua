@@ -14,11 +14,25 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
+local HYDRAULICS_BUILD = "SL-2026.12.29.1"
+local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
+
+-- Stop the previous copy before replacing its GUI. This also disconnects its physics loops.
+local previousStopEvent = pg:FindFirstChild(STOP_EVENT_NAME)
+if previousStopEvent and previousStopEvent:IsA("BindableEvent") then
+    pcall(function() previousStopEvent:Fire() end)
+    if previousStopEvent.Parent then previousStopEvent:Destroy() end
+end
+
 for _, name in ipairs({"HydraulicsUI", "AChassisTunerMenu", "RocketMenu", "TuneToggle"}) do
     local g = pg:FindFirstChild(name)
     if g then g:Destroy() end
 end
+
+local stopEvent = Instance.new("BindableEvent")
+stopEvent.Name = STOP_EVENT_NAME
+stopEvent.Parent = pg
 
 -- ==========================================
 -- 1. СОСТОЯНИЕ
@@ -27,7 +41,6 @@ local currentCar, hydraCar, swayCar, leanCar, driftCar = nil, nil, nil, nil, nil
 local isHydraOn, isSwayOn, isLeanOn, isDriftOn = false, false, false, false
 local isDrift2On = false
 local drift2Car, drift2Coroutine = nil, nil
-local drift2OriginalSpringSettings = {}
 local hydraCoroutine, swayCoroutine, leanCoroutine, driftCoroutine = nil, nil, nil, nil
 local btnHydra, btnSway, btnLean, btnDrift, btnDrift2, btnWaveHop
 local leanTuneData, originalLeanSpeedLimit = nil, nil
@@ -38,9 +51,12 @@ local suspensionCar = nil
 local suspensionSprings = {}
 local suspensionAxles = {rear = {}, front = {}}
 local suspensionOriginalLengths = {}
+local suspensionOriginalPhysics = {}
 local suspensionPulses = {}
 local selectedSuspensionOffset = 0
+local selectedStiffnessScale, selectedDampingScale = 1.0, 1.0
 local updateSuspensionUI
+local updateSuspensionLabUI
 
 -- ==========================================
 -- 2. НАСТРОЙКИ (мягкость/амплитуда)
@@ -74,6 +90,14 @@ local SUSPENSION = {
     MIN_OFFSET = -0.75,
     MAX_OFFSET = 0.75,
     STEP = 0.05,
+}
+
+local SUSPENSION_TUNING = {
+    MIN_SCALE = 0.25,       -- 25% of stock
+    MAX_SCALE = 2.00,       -- 200% of stock
+    STEP = 0.05,            -- 5% increments
+    DRIFT2_STIFFNESS = 0.30,
+    DRIFT2_DAMPING = 0.45,
 }
 
 -- Drift tuning. Suspension remains completely stock; only steering assist and launch boost are added.
@@ -110,6 +134,14 @@ local function getVehicle()
 end
 
 local function restoreSuspensionState()
+    for spring, settings in pairs(suspensionOriginalPhysics) do
+        if spring and spring.Parent then
+            pcall(function()
+                spring.Stiffness = settings.Stiffness
+                spring.Damping = settings.Damping
+            end)
+        end
+    end
     for spring, originalLength in pairs(suspensionOriginalLengths) do
         if spring and spring.Parent then
             pcall(function() spring.FreeLength = originalLength end)
@@ -120,6 +152,7 @@ local function restoreSuspensionState()
     table.clear(suspensionAxles.rear)
     table.clear(suspensionAxles.front)
     table.clear(suspensionOriginalLengths)
+    table.clear(suspensionOriginalPhysics)
     table.clear(suspensionPulses)
 end
 
@@ -143,6 +176,10 @@ local function prepareSuspensionState(car)
             table.insert(suspensionSprings, spring)
             table.insert(suspensionAxles[axleName], spring)
             suspensionOriginalLengths[spring] = spring.FreeLength
+            suspensionOriginalPhysics[spring] = {
+                Stiffness = spring.Stiffness,
+                Damping = spring.Damping
+            }
             suspensionPulses[spring] = 0
         end
     end
@@ -163,6 +200,52 @@ local function applySuspensionSettings()
             end
         end
     end
+end
+
+local function applySuspensionPhysics()
+    if not suspensionCar then return end
+
+    for _, spring in ipairs(suspensionSprings) do
+        local stock = suspensionOriginalPhysics[spring]
+        if spring and spring.Parent and stock then
+            local stiffness = stock.Stiffness * selectedStiffnessScale
+            local damping = stock.Damping * selectedDampingScale
+
+            if isDrift2On then
+                stiffness = math.max(100, stiffness * SUSPENSION_TUNING.DRIFT2_STIFFNESS)
+                damping = math.max(10, damping * SUSPENSION_TUNING.DRIFT2_DAMPING)
+            end
+
+            pcall(function()
+                spring.Stiffness = math.max(1, stiffness)
+                spring.Damping = math.max(0, damping)
+            end)
+        end
+    end
+
+    if updateSuspensionLabUI then updateSuspensionLabUI() end
+end
+
+local function setSuspensionTuning(kind, value)
+    local step = SUSPENSION_TUNING.STEP
+    local quantized = math.floor(value / step + 0.5) * step
+    quantized = math.clamp(quantized, SUSPENSION_TUNING.MIN_SCALE, SUSPENSION_TUNING.MAX_SCALE)
+
+    if kind == "stiffness" then
+        selectedStiffnessScale = quantized
+    elseif kind == "damping" then
+        selectedDampingScale = quantized
+    end
+
+    applySuspensionPhysics()
+    if updateSuspensionLabUI then updateSuspensionLabUI() end
+end
+
+local function applySuspensionPreset(stiffness, damping)
+    selectedStiffnessScale = stiffness
+    selectedDampingScale = damping
+    applySuspensionPhysics()
+    if updateSuspensionLabUI then updateSuspensionLabUI() end
 end
 
 local function setAxlePulse(axleName, amount)
@@ -267,31 +350,26 @@ local function getRoll(chassis)
     return math.atan2(sinRoll, cosRoll)
 end
 
+local function updateOneButton(button, label, enabled, activeColor, inactiveColor)
+    if not button then return end
+    button.Text = label .. (enabled and " • ВКЛ" or " • ВЫКЛ")
+    button.BackgroundColor3 = enabled and activeColor or inactiveColor
+    button.TextColor3 = enabled and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
+end
+
 local function updateButtons()
-    if btnHydra then
-        btnHydra.BackgroundColor3 = isHydraOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
-        btnHydra.TextColor3      = isHydraOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
-    end
-    if btnSway then
-        btnSway.BackgroundColor3 = isSwayOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
-        btnSway.TextColor3      = isSwayOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
-    end
-    if btnLean then
-        btnLean.BackgroundColor3 = isLeanOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
-        btnLean.TextColor3      = isLeanOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
-    end
-    if btnDrift then
-        btnDrift.BackgroundColor3 = isDriftOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
-        btnDrift.TextColor3      = isDriftOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
-    end
-    if btnDrift2 then
-        btnDrift2.BackgroundColor3 = isDrift2On and Color3.fromRGB(255, 110, 35) or Color3.fromRGB(75, 35, 25)
-        btnDrift2.TextColor3 = Color3.fromRGB(255, 245, 235)
-    end
-    if btnWaveHop then
-        btnWaveHop.BackgroundColor3 = isWaveHopOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
-        btnWaveHop.TextColor3 = isWaveHopOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
-    end
+    updateOneButton(btnHydra, "🔽 ПОДПРЫГИВАНИЯ", isHydraOn,
+        Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
+    updateOneButton(btnSway, "↔️ ПОКАЧИВАНИЯ", isSwayOn,
+        Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
+    updateOneButton(btnLean, "↘️ ФИКС. НАКЛОН", isLeanOn,
+        Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
+    updateOneButton(btnDrift, "🏁 DRIFT MODE", isDriftOn,
+        Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
+    updateOneButton(btnDrift2, "🔥 DRIFT 2 • X4", isDrift2On,
+        Color3.fromRGB(255, 110, 35), Color3.fromRGB(75, 35, 25))
+    updateOneButton(btnWaveHop, "↗ ЗАД → ПЕРЕД", isWaveHopOn,
+        Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
 end
 
 -- ==========================================
@@ -376,16 +454,8 @@ local function stopDrift2()
         cleanTune(drift2Car, "Tune_Drift2_Yaw")
         cleanTune(drift2Car, "Tune_Drift2_Attachment")
     end
-    for spring, settings in pairs(drift2OriginalSpringSettings) do
-        if spring and spring.Parent then
-            pcall(function()
-                spring.Stiffness = settings.Stiffness
-                spring.Damping = settings.Damping
-            end)
-        end
-    end
-    table.clear(drift2OriginalSpringSettings)
     drift2Car = nil
+    applySuspensionPhysics()
     updateButtons()
 end
 
@@ -651,18 +721,9 @@ local function toggleDrift2()
         warn("[HydraulicsUI] Не найдены все 4 пружины; мягкая подвеска не включена.")
         return
     end
-    table.clear(drift2OriginalSpringSettings)
-    for _, spring in ipairs(suspensionSprings) do
-        drift2OriginalSpringSettings[spring] = {
-            Stiffness = spring.Stiffness,
-            Damping = spring.Damping
-        }
-        spring.Stiffness = math.max(100, spring.Stiffness * 0.30)
-        spring.Damping = math.max(10, spring.Damping * 0.45)
-    end
-
     isDrift2On = true
     drift2Car = car
+    applySuspensionPhysics()
     updateButtons()
 
     local attachment = Instance.new("Attachment")
@@ -831,6 +892,7 @@ end)
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "HydraulicsUI"
 ScreenGui.ResetOnSpawn = false
+ScreenGui:SetAttribute("BuildVersion", HYDRAULICS_BUILD)
 ScreenGui.Parent = pg
 
 local ToggleBtn = Instance.new("TextButton")
@@ -864,7 +926,7 @@ syncMenuPosition()
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 20)
 Title.BackgroundTransparency = 1
-Title.Text = "ГИДРАВЛИКА • DRIFT 2 X4"
+Title.Text = "ГИДРАВЛИКА • SUSPENSION LAB v1"
 Title.TextColor3 = Color3.fromRGB(150, 150, 150)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 10
@@ -887,7 +949,7 @@ local function createBtn(text, yPos, onClick)
     btn.MouseEnter:Connect(function()
         local active = (btn == btnHydra and isHydraOn) or (btn == btnSway and isSwayOn)
             or (btn == btnLean and isLeanOn) or (btn == btnDrift and isDriftOn)
-            or (btn == btnDrift2 and isDrift2On)
+            or (btn == btnDrift2 and isDrift2On) or (btn == btnWaveHop and isWaveHopOn)
         if not active then TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(50, 50, 50)}):Play() end
     end)
     btn.MouseLeave:Connect(updateButtons)
@@ -895,12 +957,13 @@ local function createBtn(text, yPos, onClick)
     return btn
 end
 
-btnHydra  = createBtn("🔽 ПОДПРЫГИВАНИЯ", 25, toggleHydra)
-btnSway   = createBtn("↔️ ПОКАЧИВАНИЯ",   60, toggleSway)
-btnLean   = createBtn("↘️ ФИКС. НАКЛОН",   95, toggleLean)
-btnDrift  = createBtn("🏁 DRIFT MODE",    130, toggleDrift)
-btnDrift2 = createBtn("🔥 DRIFT 2 • EXTREME X4",  165, toggleDrift2)
-btnWaveHop = createBtn("↗ ЗАД → ПЕРЕД",   200, toggleWaveHop)
+btnHydra  = createBtn("🔽 ПОДПРЫГИВАНИЯ • ВЫКЛ", 25, toggleHydra)
+btnSway   = createBtn("↔️ ПОКАЧИВАНИЯ • ВЫКЛ",   60, toggleSway)
+btnLean   = createBtn("↘️ ФИКС. НАКЛОН • ВЫКЛ",  95, toggleLean)
+btnDrift  = createBtn("🏁 DRIFT MODE • ВЫКЛ",    130, toggleDrift)
+btnDrift2 = createBtn("🔥 DRIFT 2 • X4 • ВЫКЛ",  165, toggleDrift2)
+btnWaveHop = createBtn("↗ ЗАД → ПЕРЕД • ВЫКЛ",   200, toggleWaveHop)
+updateButtons()
 
 -- Live angle slider for FIX LEAN: 0..45 degrees.
 local angleLabel = Instance.new("TextLabel")
@@ -1082,10 +1145,140 @@ suspensionSliderConnections[#suspensionSliderConnections + 1] = UIS.InputEnded:C
     end
 end)
 
+-- ==========================================
+-- SUSPENSION LAB: live stiffness and damping controls
+-- ==========================================
+local tuningSliderConnections = {}
+
+local function createTuningSlider(labelText, yLabel, yTrack, getter, setter)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -16, 0, 15)
+    label.Position = UDim2.new(0, 8, 0, yLabel)
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 9
+    label.TextColor3 = Color3.fromRGB(220, 220, 220)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = MainFrame
+
+    local track = Instance.new("TextButton")
+    track.Name = labelText:gsub("%s+", "") .. "Slider"
+    track.Size = UDim2.new(1, -24, 0, 8)
+    track.Position = UDim2.new(0, 12, 0, yTrack)
+    track.BackgroundColor3 = Color3.fromRGB(65, 65, 65)
+    track.BorderSizePixel = 0
+    track.Text = ""
+    track.AutoButtonColor = false
+    track.Parent = MainFrame
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    fill.BackgroundColor3 = Color3.fromRGB(0, 200, 220)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("TextButton")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.BackgroundColor3 = Color3.fromRGB(245, 245, 245)
+    knob.BorderSizePixel = 0
+    knob.Text = ""
+    knob.AutoButtonColor = false
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local function refresh()
+        local value = getter()
+        local alpha = math.clamp(
+            (value - SUSPENSION_TUNING.MIN_SCALE)
+                / (SUSPENSION_TUNING.MAX_SCALE - SUSPENSION_TUNING.MIN_SCALE),
+            0, 1
+        )
+        label.Text = string.format("%s: %d%%", labelText, math.floor(value * 100 + 0.5))
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+    end
+
+    local function updateFromX(x)
+        local width = track.AbsoluteSize.X
+        if width <= 0 then return end
+        local alpha = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+        local value = SUSPENSION_TUNING.MIN_SCALE
+            + alpha * (SUSPENSION_TUNING.MAX_SCALE - SUSPENSION_TUNING.MIN_SCALE)
+        setter(value)
+        refresh()
+    end
+
+    local function beginDrag(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromX(input.Position.X)
+        end
+    end
+
+    tuningSliderConnections[#tuningSliderConnections + 1] = track.InputBegan:Connect(beginDrag)
+    tuningSliderConnections[#tuningSliderConnections + 1] = knob.InputBegan:Connect(beginDrag)
+    tuningSliderConnections[#tuningSliderConnections + 1] = UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromX(input.Position.X)
+        end
+    end)
+    tuningSliderConnections[#tuningSliderConnections + 1] = UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    refresh()
+    return refresh
+end
+
+local refreshStiffnessSlider = createTuningSlider(
+    "ЖЁСТКОСТЬ", 332, 351,
+    function() return selectedStiffnessScale end,
+    function(value) setSuspensionTuning("stiffness", value) end
+)
+local refreshDampingSlider = createTuningSlider(
+    "ДЕМПФИРОВАНИЕ", 373, 392,
+    function() return selectedDampingScale end,
+    function(value) setSuspensionTuning("damping", value) end
+)
+
+updateSuspensionLabUI = function()
+    refreshStiffnessSlider()
+    refreshDampingSlider()
+end
+updateSuspensionLabUI()
+
+local function createPresetButton(text, x, callback)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 50, 0, 22)
+    button.Position = UDim2.new(0, x, 0, 416)
+    button.BackgroundColor3 = Color3.fromRGB(38, 48, 52)
+    button.TextColor3 = Color3.fromRGB(235, 245, 245)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 8
+    button.Text = text
+    button.BorderSizePixel = 0
+    button.Parent = MainFrame
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 5)
+    button.MouseButton1Click:Connect(callback)
+    return button
+end
+
+createPresetButton("SOFT", 8, function() applySuspensionPreset(0.60, 0.65) end)
+createPresetButton("STOCK", 65, function() applySuspensionPreset(1.00, 1.00) end)
+createPresetButton("SPORT", 122, function() applySuspensionPreset(1.45, 1.25) end)
+
 local isMenuOpen = false
 local function toggleMenu()
     isMenuOpen = not isMenuOpen
-    local targetSize = isMenuOpen and UDim2.new(0, 150, 0, 327) or UDim2.new(0, 0, 0, 0)
+    local targetSize = isMenuOpen and UDim2.new(0, 180, 0, 446) or UDim2.new(0, 0, 0, 0)
     TweenService:Create(MainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = targetSize}):Play()
     TweenService:Create(ToggleBtn, TweenInfo.new(0.2), {Rotation = isMenuOpen and 90 or 0}):Play()
 end
@@ -1124,6 +1317,7 @@ end)
 -- ==========================================
 -- 7. ЗАВЕРШЕНИЕ И ОЧИСТКА
 -- ==========================================
+local stopEventConnection
 local shuttingDown = false
 local function shutdown(removeGui)
     if shuttingDown then return end
@@ -1154,11 +1348,27 @@ local function shutdown(removeGui)
         pcall(function() connection:Disconnect() end)
     end
     table.clear(suspensionSliderConnections)
+    for _, connection in ipairs(tuningSliderConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(tuningSliderConnections)
+
+    if stopEventConnection then
+        pcall(function() stopEventConnection:Disconnect() end)
+        stopEventConnection = nil
+    end
+    if stopEvent and stopEvent.Parent then
+        pcall(function() stopEvent:Destroy() end)
+    end
 
     if removeGui and ScreenGui and ScreenGui.Parent then
         ScreenGui:Destroy()
     end
 end
+
+stopEventConnection = stopEvent.Event:Connect(function()
+    shutdown(true)
+end)
 
 ScreenGui.Destroying:Connect(function()
     shutdown(false)
