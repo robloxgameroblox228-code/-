@@ -1,2 +1,2 @@
 -- VOID HvH loader (cache-busted)
-loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-code/-/main/void.lua?v=9245d336"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-code/-/main/void.lua?v=afeb130b"))()
