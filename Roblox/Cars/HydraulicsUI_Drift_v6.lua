@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HYDROPOWER2"
+local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HYDROPOWER3-SLOWFLOW"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1346,7 +1346,7 @@ local hydroUiConnections = {}
 local hydroHeartbeatConnection = nil
 
 local hydroPower = 1.35
-local HYDRO_MAX_TOTAL_OFFSET = 0.70
+local HYDRO_MAX_TOTAL_OFFSET = 0.70 -- keep within measured suspension travel
 
 local HYDRO_POSES = {
     NOSE_UP = {label = "NOSE UP", values = {FL = 0.56, FR = 0.56, RL = -0.34, RR = -0.34}},
@@ -1380,8 +1380,8 @@ hydroButtonStroke.Parent = hydroButton
 
 local hydroPanel = Instance.new("Frame")
 hydroPanel.Name = "HydroControlsPanel"
-hydroPanel.Size = UDim2.new(0, 232, 0, 335)
-hydroPanel.Position = UDim2.new(0, 250, 0.5, -167)
+hydroPanel.Size = UDim2.new(0, 232, 0, 402)
+hydroPanel.Position = UDim2.new(0, 250, 0.5, -201)
 hydroPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
 hydroPanel.BorderSizePixel = 0
 hydroPanel.Visible = false
@@ -1439,6 +1439,10 @@ local function getHydroModeLabel(name)
     if name == "BOUNCE" then return "HYDRO BOUNCE" end
     if name == "STREET_DANCE" then return "STREET DANCE" end
     if name == "JACKHAMMER" then return "JACKHAMMER" end
+    if name == "CORNER_CRAWL" then return "CORNER CRAWL" end
+    if name == "CROSS_FIRE" then return "CROSS FIRE" end
+    if name == "FOUR_PUMP" then return "FOUR PUMP" end
+    if name == "SIDEWINDER" then return "SIDEWINDER" end
     return tostring(name)
 end
 
@@ -1537,7 +1541,7 @@ local function stopHydroControls(reason, smooth)
     if car and suspensionCar == car and hydroSprings then
         if smooth then
             hydroAnimationThread = task.spawn(function()
-                hydroTransition({FL = 0, FR = 0, RL = 0, RR = 0}, 0.22, generation, car, hydroSprings)
+                hydroTransition({FL = 0, FR = 0, RL = 0, RR = 0}, 0.62, generation, car, hydroSprings)
                 if generation == hydroGeneration then
                     hydroCar = nil
                     hydroSprings = nil
@@ -1595,7 +1599,10 @@ local function toggleHydroMode(name)
     end
 
     local target = HYDRO_POSES[name] and HYDRO_POSES[name].values
-    if not target and name ~= "BOUNCE" and name ~= "STREET_DANCE" and name ~= "JACKHAMMER" then return end
+    local isPatternMode = name == "BOUNCE" or name == "STREET_DANCE"
+        or name == "JACKHAMMER" or name == "CORNER_CRAWL"
+        or name == "CROSS_FIRE" or name == "FOUR_PUMP" or name == "SIDEWINDER"
+    if not target and not isPatternMode then return end
 
     hydroGeneration += 1
     local generation = hydroGeneration
@@ -1610,10 +1617,17 @@ local function toggleHydroMode(name)
 
     local jackUp = {FL = 0.62, FR = 0.62, RL = 0.62, RR = 0.62}
     local jackDown = {FL = -0.44, FR = -0.44, RL = -0.44, RR = -0.44}
+    local neutral = {FL = 0, FR = 0, RL = 0, RR = 0}
+    local crossA = HYDRO_POSES.DIAGONAL.values
+    local crossB = {FL = -0.36, FR = 0.58, RL = 0.58, RR = -0.36}
+    local cornerFL = {FL = 0.65, FR = -0.38, RL = -0.38, RR = -0.38}
+    local cornerFR = {FL = -0.38, FR = 0.65, RL = -0.38, RR = -0.38}
+    local cornerRL = {FL = -0.38, FR = -0.38, RL = 0.65, RR = -0.38}
+    local cornerRR = {FL = -0.38, FR = -0.38, RL = -0.38, RR = 0.65}
     local patterns = {
         BOUNCE = {
             poses = {HYDRO_POSES.NOSE_UP.values, HYDRO_POSES.REAR_UP.values},
-            duration = 0.24, pause = 0.035,
+            duration = 0.72, pause = 0.34,
         },
         STREET_DANCE = {
             poses = {
@@ -1622,21 +1636,42 @@ local function toggleHydroMode(name)
                 HYDRO_POSES.DIAGONAL.values,
                 HYDRO_POSES.RIGHT_TILT.values,
             },
-            duration = 0.22, pause = 0.035,
+            duration = 0.78, pause = 0.32,
         },
         JACKHAMMER = {
             poses = {jackUp, jackDown},
-            duration = 0.16, pause = 0.025,
+            duration = 0.42, pause = 0.20,
+        },
+        CORNER_CRAWL = {
+            poses = {cornerFL, cornerFR, cornerRR, cornerRL},
+            duration = 0.58, pause = 0.18,
+        },
+        CROSS_FIRE = {
+            poses = {crossA, neutral, crossB, neutral},
+            duration = 0.66, pause = 0.22,
+        },
+        FOUR_PUMP = {
+            poses = {
+                {FL = 0.58, FR = 0.58, RL = 0.58, RR = 0.58},
+                {FL = -0.48, FR = -0.48, RL = -0.48, RR = -0.48},
+            },
+            duration = 0.72, pause = 0.28,
+        },
+        SIDEWINDER = {
+            poses = {
+                HYDRO_POSES.LEFT_TILT.values,
+                neutral,
+                HYDRO_POSES.RIGHT_TILT.values,
+                neutral,
+            },
+            duration = 0.70, pause = 0.22,
         },
     }
 
     hydroAnimationThread = task.spawn(function()
         local pattern = patterns[name]
-        local initialTarget = target
-            or (name == "JACKHAMMER" and jackUp)
-            or (name == "STREET_DANCE" and HYDRO_POSES.THREE_WHEEL.values)
-            or HYDRO_POSES.NOSE_UP.values
-        if not hydroTransition(initialTarget, 0.28, generation, car, springMap) then return end
+        local initialTarget = target or (pattern and pattern.poses[1]) or HYDRO_POSES.NOSE_UP.values
+        if not hydroTransition(initialTarget, 0.82, generation, car, springMap) then return end
 
         if pattern then
             hydroBounceThread = task.spawn(function()
@@ -1660,6 +1695,10 @@ local hydroModeLayout = {
     {"DIAGONAL", "DIAGONAL", 120, 132},
     {"LOWRIDER", "LOWRIDER", 10, 165},
     {"HIGH_RIDE", "HIGH RIDE", 120, 165},
+    {"CORNER_CRAWL", "CORNER CRAWL", 10, 264},
+    {"CROSS_FIRE", "CROSS FIRE", 120, 264},
+    {"FOUR_PUMP", "FOUR PUMP", 10, 297},
+    {"SIDEWINDER", "SIDEWINDER", 120, 297},
 }
 for _, entry in ipairs(hydroModeLayout) do
     local name, label, x, y = entry[1], entry[2], entry[3], entry[4]
@@ -1702,7 +1741,7 @@ end)
 
 local hydroPowerLabel = Instance.new("TextLabel")
 hydroPowerLabel.Size = UDim2.new(1, -20, 0, 15)
-hydroPowerLabel.Position = UDim2.new(0, 10, 0, 266)
+hydroPowerLabel.Position = UDim2.new(0, 10, 0, 332)
 hydroPowerLabel.BackgroundTransparency = 1
 hydroPowerLabel.TextColor3 = Color3.fromRGB(205, 225, 226)
 hydroPowerLabel.Font = Enum.Font.GothamBold
@@ -1714,7 +1753,7 @@ hydroPowerLabel.Parent = hydroPanel
 local hydroPowerTrack = Instance.new("TextButton")
 hydroPowerTrack.Name = "HydroPowerSlider"
 hydroPowerTrack.Size = UDim2.new(1, -20, 0, 8)
-hydroPowerTrack.Position = UDim2.new(0, 10, 0, 287)
+hydroPowerTrack.Position = UDim2.new(0, 10, 0, 353)
 hydroPowerTrack.BackgroundColor3 = Color3.fromRGB(55, 67, 72)
 hydroPowerTrack.BorderSizePixel = 0
 hydroPowerTrack.Text = ""
@@ -1778,7 +1817,7 @@ end)
 
 local hydroHint = Instance.new("TextLabel")
 hydroHint.Size = UDim2.new(1, -20, 0, 18)
-hydroHint.Position = UDim2.new(0, 10, 0, 307)
+hydroHint.Position = UDim2.new(0, 10, 0, 373)
 hydroHint.BackgroundTransparency = 1
 hydroHint.Text = "СТОЯ • POWER 75–150% • RESET ДЛЯ СБРОСА"
 hydroHint.TextColor3 = Color3.fromRGB(125, 145, 150)
@@ -1826,12 +1865,6 @@ local function shutdown(removeGui)
         pcall(function() connection:Disconnect() end)
     end
     table.clear(hydroUiConnections)
-
-    if showActive then stopHydraulicShow("СКРИПТ ОСТАНОВЛЕН") end
-    for _, connection in ipairs(showConnections) do
-        pcall(function() connection:Disconnect() end)
-    end
-    table.clear(showConnections)
 
     stopHydra()
     stopSway()
