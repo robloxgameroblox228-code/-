@@ -1350,7 +1350,7 @@ local HYDRO_POSES = {
     REAR_UP = {label = "REAR UP", values = {FL = -0.08, FR = -0.08, RL = 0.20, RR = 0.20}},
     LEFT_TILT = {label = "LEFT TILT", values = {FL = 0.18, FR = -0.10, RL = 0.18, RR = -0.10}},
     RIGHT_TILT = {label = "RIGHT TILT", values = {FL = -0.10, FR = 0.18, RL = -0.10, RR = 0.18}},
-    THREE_WHEEL = {label = "3-WHEEL", values = {FL = 0.23, FR = -0.08, RL = -0.08, RR = 0.23}},
+    THREE_WHEEL = {label = "3-WHEEL", values = {FL = 0.25, FR = -0.07, RL = -0.07, RR = -0.07}},
     DIAGONAL = {label = "DIAGONAL", values = {FL = 0.18, FR = -0.10, RL = -0.10, RR = 0.18}},
     LOWRIDER = {label = "LOWRIDER", values = {FL = -0.18, FR = -0.18, RL = -0.18, RR = -0.18}},
     HIGH_RIDE = {label = "HIGH RIDE", values = {FL = 0.16, FR = 0.16, RL = 0.16, RR = 0.16}},
