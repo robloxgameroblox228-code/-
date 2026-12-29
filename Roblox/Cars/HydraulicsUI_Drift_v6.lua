@@ -15,7 +15,7 @@ local Workspace = game:GetService("Workspace")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.2-STUNT"
+local HYDRAULICS_BUILD = "SL-2026.12.29.3-NATURAL-HOP"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -40,6 +40,7 @@ stopEvent.Parent = pg
 -- ==========================================
 local currentCar, hydraCar, swayCar, leanCar, driftCar = nil, nil, nil, nil, nil
 local isHydraOn, isSwayOn, isLeanOn, isDriftOn = false, false, false, false
+local hydraAttachment, hydraForce = nil, nil
 local isDrift2On = false
 local drift2Car, drift2Coroutine = nil, nil
 local hydraCoroutine, swayCoroutine, leanCoroutine, driftCoroutine = nil, nil, nil, nil
@@ -91,6 +92,19 @@ local WAVE_HOP = {
     PULSE_TIME = 0.16,
     PAUSE_TIME = 0.10,
     CYCLE_TIME = 0.32,
+}
+
+-- Natural repeatable hydraulic hop. A smooth force ramp loads the suspension,
+-- then releases it; no velocity-setting BodyVelocity impulse is used.
+local HYDRA_HOP = {
+    GROUND_RAY_LENGTH = 1.75,
+    MIN_GROUNDED_WHEELS = 3,
+    SETTLE_SPEED = 2.8,
+    COOLDOWN = 1.05,
+    RAMP_TIME = 0.09,
+    HOLD_TIME = 0.12,
+    RELEASE_TIME = 0.09,
+    LIFT_ACCEL = 50,
 }
 
 local SUSPENSION = {
@@ -152,6 +166,43 @@ local function getVehicle()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum or not hum.SeatPart then return nil end
     return hum.SeatPart:FindFirstAncestorOfClass("Model") or hum.SeatPart
+end
+
+local function getGroundedWheelCount(car, rayLength)
+    if not car then return 0 end
+    local wheels = car:FindFirstChild("Wheels")
+    if not wheels then return 0 end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local excluded = {car}
+    if player.Character then table.insert(excluded, player.Character) end
+    params.FilterDescendantsInstances = excluded
+    params.IgnoreWater = false
+
+    local grounded = 0
+    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
+        local wheel = wheels:FindFirstChild(wheelName)
+        local wheelPart = wheel and (
+            wheel:IsA("BasePart") and wheel or wheel:FindFirstChildWhichIsA("BasePart", true)
+        )
+        if wheelPart then
+            local hit = Workspace:Raycast(
+                wheelPart.Position,
+                Vector3.new(0, -rayLength, 0),
+                params
+            )
+            if hit and hit.Normal.Y > 0.35 then
+                grounded += 1
+            end
+        end
+    end
+    return grounded
+end
+
+local function smooth01(value)
+    local x = math.clamp(value, 0, 1)
+    return x * x * (3 - 2 * x)
 end
 
 local function restoreSuspensionState()
@@ -482,9 +533,25 @@ end
 -- 4. ФИЗИКА
 -- ==========================================
 local function stopHydra()
-    isHydraOn = false; safeCancel(hydraCoroutine); hydraCoroutine = nil
-    if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
-    hydraCar = nil; updateButtons()
+    isHydraOn = false
+    safeCancel(hydraCoroutine)
+    hydraCoroutine = nil
+
+    if hydraForce then
+        pcall(function()
+            hydraForce.Force = Vector3.zero
+            hydraForce:Destroy()
+        end)
+    elseif hydraCar then
+        cleanTune(hydraCar, "Tune_Hydra")
+    end
+    if hydraAttachment then
+        pcall(function() hydraAttachment:Destroy() end)
+    end
+
+    hydraForce, hydraAttachment = nil, nil
+    hydraCar = nil
+    updateButtons()
 end
 
 local function stopSway()
@@ -824,7 +891,58 @@ local function updateAirBrake()
     airBrakeTorque.Torque = chassis.CFrame:VectorToWorldSpace(localTorque)
 end
 
--- 4.1 ПОДПРЫГИВАНИЯ
+-- 4.1 ПОДПРЫГИВАНИЯ • NATURAL HYDRAULIC HOP
+local function runNaturalHydraHop(chassis)
+    local mass = getSafeMass(chassis)
+
+    local attachment = Instance.new("Attachment")
+    attachment.Name = "Tune_Hydra_Attachment"
+    attachment.Parent = chassis
+    hydraAttachment = attachment
+
+    local lift = Instance.new("VectorForce")
+    lift.Name = "Tune_Hydra"
+    lift.Attachment0 = attachment
+    lift.RelativeTo = Enum.ActuatorRelativeTo.World
+    lift.ApplyAtCenterOfMass = true
+    lift.Force = Vector3.zero
+    lift.Parent = chassis
+    hydraForce = lift
+
+    local totalTime = HYDRA_HOP.RAMP_TIME + HYDRA_HOP.HOLD_TIME + HYDRA_HOP.RELEASE_TIME
+    local startTime = os.clock()
+
+    while isHydraOn and hydraCar and hydraForce == lift and lift.Parent do
+        if getVehicle() ~= hydraCar or not chassis.Parent then break end
+
+        local elapsed = os.clock() - startTime
+        if elapsed >= totalTime then break end
+
+        local envelope
+        if elapsed < HYDRA_HOP.RAMP_TIME then
+            envelope = smooth01(elapsed / HYDRA_HOP.RAMP_TIME)
+        elseif elapsed < HYDRA_HOP.RAMP_TIME + HYDRA_HOP.HOLD_TIME then
+            envelope = 1
+        else
+            local releaseElapsed = elapsed - HYDRA_HOP.RAMP_TIME - HYDRA_HOP.HOLD_TIME
+            envelope = 1 - smooth01(releaseElapsed / HYDRA_HOP.RELEASE_TIME)
+        end
+
+        -- Extra acceleration is applied smoothly through the center of mass.
+        -- The wheels/springs take the load first; the body then rebounds naturally.
+        lift.Force = Vector3.new(0, mass * HYDRA_HOP.LIFT_ACCEL * envelope, 0)
+        task.wait()
+    end
+
+    if lift and lift.Parent then
+        lift.Force = Vector3.zero
+        lift:Destroy()
+    end
+    if attachment and attachment.Parent then attachment:Destroy() end
+    if hydraForce == lift then hydraForce = nil end
+    if hydraAttachment == attachment then hydraAttachment = nil end
+end
+
 local function toggleHydra()
     local car = getVehicle()
     if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
@@ -834,27 +952,48 @@ local function toggleHydra()
     if isHydraOn and hydraCar ~= car then stopHydra() end
     if isHydraOn then stopHydra(); return end
 
-    isHydraOn = true; hydraCar = car; updateButtons()
+    isHydraOn = true
+    hydraCar = car
+    updateButtons()
 
     hydraCoroutine = task.spawn(function()
         while isHydraOn do
-            local v = getVehicle(); if not v or v ~= hydraCar then isHydraOn = false; break end
-            local ch = getChassis(v); if not ch then isHydraOn = false; break end
+            local activeCar = getVehicle()
+            if not activeCar or activeCar ~= hydraCar then break end
 
-            if math.abs(ch.AssemblyLinearVelocity.Y) < 2 then
-                local mass = getSafeMass(ch)
-                local bv = Instance.new("BodyVelocity")
-                bv.Name = "Tune_Hydra"
-                bv.Velocity = Vector3.new(0, 10.5, 0)
-                bv.MaxForce = Vector3.new(0, math.max(mass * 500, 150000), 0)
-                bv.Parent = ch
-                task.wait(0.05)
-                if bv and bv.Parent then bv:Destroy() end
+            local currentChassis = getChassis(activeCar)
+            if not currentChassis then break end
+
+            local groundedWheels = getGroundedWheelCount(activeCar, HYDRA_HOP.GROUND_RAY_LENGTH)
+            local verticalSpeed = math.abs(currentChassis.AssemblyLinearVelocity.Y)
+
+            -- Only hop after the car has settled on at least three wheels.
+            if groundedWheels >= HYDRA_HOP.MIN_GROUNDED_WHEELS
+                and verticalSpeed <= HYDRA_HOP.SETTLE_SPEED
+                and not hydraForce then
+                runNaturalHydraHop(currentChassis)
+
+                local cooldownStarted = os.clock()
+                while isHydraOn and os.clock() - cooldownStarted < HYDRA_HOP.COOLDOWN do
+                    if getVehicle() ~= hydraCar then break end
+                    task.wait(0.04)
+                end
+            else
+                task.wait(0.04)
             end
-            task.wait(0.4)
         end
-        if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
-        isHydraOn = false; hydraCar = nil; updateButtons()
+
+        if hydraForce then
+            pcall(function() hydraForce.Force = Vector3.zero; hydraForce:Destroy() end)
+        end
+        if hydraAttachment then
+            pcall(function() hydraAttachment:Destroy() end)
+        end
+        hydraForce, hydraAttachment = nil, nil
+        isHydraOn = false
+        hydraCar = nil
+        hydraCoroutine = nil
+        updateButtons()
     end)
 end
 
@@ -1258,7 +1397,7 @@ syncMenuPosition()
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 20)
 Title.BackgroundTransparency = 1
-Title.Text = "ГИДРАВЛИКА • STUNT LAB v2"
+Title.Text = "ГИДРАВЛИКА • NATURAL HOP v3"
 Title.TextColor3 = Color3.fromRGB(150, 150, 150)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 10
