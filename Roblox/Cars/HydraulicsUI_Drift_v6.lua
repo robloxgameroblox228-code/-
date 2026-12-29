@@ -25,8 +25,11 @@ end
 -- ==========================================
 local currentCar, hydraCar, swayCar, leanCar, driftCar = nil, nil, nil, nil, nil
 local isHydraOn, isSwayOn, isLeanOn, isDriftOn = false, false, false, false
+local isDrift2On = false
+local drift2Car, drift2Coroutine = nil, nil
+local drift2OriginalSpringSettings = {}
 local hydraCoroutine, swayCoroutine, leanCoroutine, driftCoroutine = nil, nil, nil, nil
-local btnHydra, btnSway, btnLean, btnDrift, btnWaveHop
+local btnHydra, btnSway, btnLean, btnDrift, btnDrift2, btnWaveHop
 local leanTuneData, originalLeanSpeedLimit = nil, nil
 
 local waveHopCar, waveHopCoroutine = nil, nil
@@ -281,6 +284,10 @@ local function updateButtons()
         btnDrift.BackgroundColor3 = isDriftOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
         btnDrift.TextColor3      = isDriftOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
     end
+    if btnDrift2 then
+        btnDrift2.BackgroundColor3 = isDrift2On and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
+        btnDrift2.TextColor3 = isDrift2On and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
+    end
     if btnWaveHop then
         btnWaveHop.BackgroundColor3 = isWaveHopOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
         btnWaveHop.TextColor3 = isWaveHopOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
@@ -357,6 +364,28 @@ local function stopDrift()
         cleanTune(driftCar, "Tune_Drift_Attachment")
     end
     driftCar = nil
+    updateButtons()
+end
+
+local function stopDrift2()
+    isDrift2On = false
+    safeCancel(drift2Coroutine)
+    drift2Coroutine = nil
+    if drift2Car then
+        cleanTune(drift2Car, "Tune_Drift2")
+        cleanTune(drift2Car, "Tune_Drift2_Yaw")
+        cleanTune(drift2Car, "Tune_Drift2_Attachment")
+    end
+    for spring, settings in pairs(drift2OriginalSpringSettings) do
+        if spring and spring.Parent then
+            pcall(function()
+                spring.Stiffness = settings.Stiffness
+                spring.Damping = settings.Damping
+            end)
+        end
+    end
+    table.clear(drift2OriginalSpringSettings)
+    drift2Car = nil
     updateButtons()
 end
 
@@ -595,6 +624,112 @@ local function toggleDrift()
     end)
 end
 
+
+-- 4.4.1 DRIFT MODE 2: doubled yaw assist + soft suspension
+local function toggleDrift2()
+    local car = getVehicle()
+    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    local chassis = getChassis(car)
+    if not chassis then warn("[HydraulicsUI] Не удалось определить основную сборку машины."); return end
+
+    if isDrift2On and drift2Car ~= car then stopDrift2() end
+    if isDrift2On then stopDrift2(); return end
+    if isSwayOn then stopSway() end
+    if isLeanOn then stopLean() end
+    if isHydraOn then stopHydra() end
+
+    local seat = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+    seat = seat and seat.SeatPart
+    if not seat or not seat:IsA("VehicleSeat") then
+        warn("[HydraulicsUI] Не удалось получить VehicleSeat водителя.")
+        return
+    end
+
+    if not prepareSuspensionState(car) then
+        warn("[HydraulicsUI] Не найдены все 4 пружины; мягкая подвеска не включена.")
+        return
+    end
+    table.clear(drift2OriginalSpringSettings)
+    for _, spring in ipairs(suspensionSprings) do
+        drift2OriginalSpringSettings[spring] = {
+            Stiffness = spring.Stiffness,
+            Damping = spring.Damping
+        }
+        spring.Stiffness = math.max(100, spring.Stiffness * 0.30)
+        spring.Damping = math.max(10, spring.Damping * 0.45)
+    end
+
+    isDrift2On = true
+    drift2Car = car
+    updateButtons()
+
+    local attachment = Instance.new("Attachment")
+    attachment.Name = "Tune_Drift2_Attachment"
+    attachment.Parent = chassis
+
+    local boost = Instance.new("VectorForce")
+    boost.Name = "Tune_Drift2"
+    boost.Attachment0 = attachment
+    boost.RelativeTo = Enum.ActuatorRelativeTo.World
+    boost.ApplyAtCenterOfMass = true
+    boost.Force = Vector3.zero
+    boost.Parent = chassis
+
+    local yaw = Instance.new("BodyAngularVelocity")
+    yaw.Name = "Tune_Drift2_Yaw"
+    yaw.MaxTorque = Vector3.new(0, math.max(getSafeMass(chassis) * 2400, 50000), 0)
+    yaw.AngularVelocity = Vector3.zero
+    yaw.Parent = chassis
+
+    local smoothedSteer = 0
+    local lastUpdate = os.clock()
+
+    drift2Coroutine = task.spawn(function()
+        while isDrift2On do
+            local activeCar = getVehicle()
+            if not activeCar or activeCar ~= drift2Car or not chassis.Parent or not seat.Parent then
+                break
+            end
+
+            local now = os.clock()
+            local dt = math.clamp(now - lastUpdate, 0, 0.1)
+            lastUpdate = now
+
+            local targetSteer = math.clamp(seat.SteerFloat, -1, 1)
+            if math.abs(targetSteer) < 0.025 then targetSteer = 0 end
+            local blend = 1 - math.exp(-DRIFT.STEER_RESPONSE * dt)
+            smoothedSteer += (targetSteer - smoothedSteer) * blend
+
+            local throttle = math.clamp(seat.ThrottleFloat, 0, 1)
+            local velocity = chassis.AssemblyLinearVelocity
+            local horizontalSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
+            local mass = getSafeMass(chassis)
+
+            -- Keep the launch boost horizontal even if the body is slightly pitched.
+            local forward = Vector3.new(chassis.CFrame.LookVector.X, 0, chassis.CFrame.LookVector.Z)
+            if forward.Magnitude > 1e-4 then
+                boost.Force = forward.Unit * (mass * DRIFT.BOOST_ACCEL * throttle)
+            else
+                boost.Force = Vector3.zero
+            end
+
+            -- Strong assist from low speed, increasing smoothly with horizontal road speed.
+            local speedFactor = math.clamp(horizontalSpeed / DRIFT.YAW_FULL_SPEED, 0, 1)
+            local assist = DRIFT.LOW_SPEED_RATE + (1 - DRIFT.LOW_SPEED_RATE) * speedFactor
+            yaw.AngularVelocity = Vector3.new(0, -smoothedSteer * (DRIFT.YAW_RATE * 2) * assist, 0)
+
+            task.wait(DRIFT.UPDATE_RATE)
+        end
+
+        if boost and boost.Parent then boost:Destroy() end
+        if yaw and yaw.Parent then yaw:Destroy() end
+        if attachment and attachment.Parent then attachment:Destroy() end
+        isDrift2On = false
+        drift2Car = nil
+        updateButtons()
+    end)
+end
+
 local function toggleLean()
     local car = getVehicle()
     if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
@@ -678,6 +813,7 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function()
         if isSwayOn then stopSway() end
         if isLeanOn then stopLean() end
         if isDriftOn then stopDrift() end
+        if isDrift2On then stopDrift2() end
         if isWaveHopOn then stopWaveHop() end
         restoreSuspensionState()
         currentCar = v
@@ -760,12 +896,13 @@ btnHydra  = createBtn("🔽 ПОДПРЫГИВАНИЯ", 25, toggleHydra)
 btnSway   = createBtn("↔️ ПОКАЧИВАНИЯ",   60, toggleSway)
 btnLean   = createBtn("↘️ ФИКС. НАКЛОН",   95, toggleLean)
 btnDrift  = createBtn("🏁 DRIFT MODE",    130, toggleDrift)
-btnWaveHop = createBtn("↗ ЗАД → ПЕРЕД",   165, toggleWaveHop)
+btnDrift2 = createBtn("🔥 DRIFT MODE 2",  165, toggleDrift2)
+btnWaveHop = createBtn("↗ ЗАД → ПЕРЕД",   200, toggleWaveHop)
 
 -- Live angle slider for FIX LEAN: 0..45 degrees.
 local angleLabel = Instance.new("TextLabel")
 angleLabel.Size = UDim2.new(1, -16, 0, 15)
-angleLabel.Position = UDim2.new(0, 8, 0, 202)
+angleLabel.Position = UDim2.new(0, 8, 0, 237)
 angleLabel.BackgroundTransparency = 1
 angleLabel.Font = Enum.Font.GothamBold
 angleLabel.TextSize = 9
@@ -776,7 +913,7 @@ angleLabel.Parent = MainFrame
 local angleTrack = Instance.new("TextButton")
 angleTrack.Name = "LeanAngleSlider"
 angleTrack.Size = UDim2.new(1, -24, 0, 8)
-angleTrack.Position = UDim2.new(0, 12, 0, 224)
+angleTrack.Position = UDim2.new(0, 12, 0, 259)
 angleTrack.BackgroundColor3 = Color3.fromRGB(65, 65, 65)
 angleTrack.BorderSizePixel = 0
 angleTrack.Text = ""
@@ -844,7 +981,7 @@ end)
 -- Suspension height slider: negative lowers, positive raises; zero restores stock.
 local suspensionLabel = Instance.new("TextLabel")
 suspensionLabel.Size = UDim2.new(1, -16, 0, 15)
-suspensionLabel.Position = UDim2.new(0, 8, 0, 248)
+suspensionLabel.Position = UDim2.new(0, 8, 0, 283)
 suspensionLabel.BackgroundTransparency = 1
 suspensionLabel.Font = Enum.Font.GothamBold
 suspensionLabel.TextSize = 8
@@ -854,7 +991,7 @@ suspensionLabel.Parent = MainFrame
 local suspensionTrack = Instance.new("TextButton")
 suspensionTrack.Name = "SuspensionHeightSlider"
 suspensionTrack.Size = UDim2.new(1, -24, 0, 8)
-suspensionTrack.Position = UDim2.new(0, 12, 0, 273)
+suspensionTrack.Position = UDim2.new(0, 12, 0, 308)
 suspensionTrack.BackgroundColor3 = Color3.fromRGB(65, 65, 65)
 suspensionTrack.BorderSizePixel = 0
 suspensionTrack.Text = ""
@@ -945,7 +1082,7 @@ end)
 local isMenuOpen = false
 local function toggleMenu()
     isMenuOpen = not isMenuOpen
-    local targetSize = isMenuOpen and UDim2.new(0, 150, 0, 292) or UDim2.new(0, 0, 0, 0)
+    local targetSize = isMenuOpen and UDim2.new(0, 150, 0, 327) or UDim2.new(0, 0, 0, 0)
     TweenService:Create(MainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = targetSize}):Play()
     TweenService:Create(ToggleBtn, TweenInfo.new(0.2), {Rotation = isMenuOpen and 90 or 0}):Play()
 end
@@ -993,6 +1130,7 @@ local function shutdown(removeGui)
     stopSway()
     stopLean()
     stopDrift()
+    stopDrift2()
     stopWaveHop()
     restoreSuspensionState()
 
