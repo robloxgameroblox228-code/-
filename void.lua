@@ -219,10 +219,11 @@ local function makeSlider(label, y, minValue, maxValue, getter, setter)
     return refresh
 end
 
+local setSpin
 local refreshers = {}
 refreshers[#refreshers + 1] = toggleButton("AIM LOCK      [Q]", 82, function() return Config.AimLock end, function(v) Config.AimLock = v end)
 refreshers[#refreshers + 1] = toggleButton("AUTO SHOOT    [R]", 122, function() return Config.AutoShoot end, function(v) Config.AutoShoot = v end)
-refreshers[#refreshers + 1] = toggleButton("SPINBOT       [E]", 162, function() return Config.SpinBot end, function(v) Config.SpinBot = v end)
+refreshers[#refreshers + 1] = toggleButton("SPINBOT       [E]", 162, function() return Config.SpinBot end, function(v) setSpin(v) end)
 refreshers[#refreshers + 1] = toggleButton("TEAM CHECK", 202, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("WALL CHECK", 242, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
 refreshers[#refreshers + 1] = makeSlider("AIM FOV", 282, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
@@ -274,7 +275,7 @@ do
     end)
 end
 
-local function setSpin(enabled)
+setSpin = function(enabled)
     Config.SpinBot = enabled
     local _, humanoid = getCharacter(LocalPlayer)
     if humanoid then
