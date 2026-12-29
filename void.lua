@@ -1,7 +1,7 @@
 --[[
     VOID HvH | Roblox executor client
     Intended only for private HvH servers where client-side PvP tools are permitted.
-    Keys: Q = Aim Lock, E = Spin, R = Auto Shoot, RightShift = Menu
+    Keys: Q = Aim Lock, E = Spin, R = Auto Shoot, T = Speed, RightShift = Menu
 ]]
 
 local Players = game:GetService("Players")
@@ -13,8 +13,8 @@ local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
-local Config = { AimLock = false, AutoShoot = false, SpinBot = false, TeamCheck = true, WallCheck = true, AimSmooth = 0.32, AimFOV = 240, SpinSpeed = 1800, FireDelay = 0.12 }
-local State = { Target = nil, LastShot = 0, SpinAngle = 0, OldAutoRotate = nil }
+local Config = { AimLock = false, AutoShoot = false, SpinBot = false, SpeedHack = false, TeamCheck = true, WallCheck = true, AimSmooth = 0.32, AimFOV = 240, SpinSpeed = 1800, MoveSpeed = 120, FireDelay = 0.12 }
+local State = { Target = nil, LastShot = 0, SpinAngle = 0, OldAutoRotate = nil, OldWalkSpeed = nil }
 
 local function getCharacter(player)
     local character = player and player.Character
@@ -79,7 +79,7 @@ if not ok then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
 local Panel = Instance.new("Frame")
 Panel.Name = "Main"
-Panel.Size = UDim2.fromOffset(292, 416)
+Panel.Size = UDim2.fromOffset(292, 508)
 Panel.Position = UDim2.new(0, 28, 0.5, -208)
 Panel.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
 Panel.BorderSizePixel = 0
@@ -219,29 +219,33 @@ local function makeSlider(label, y, minValue, maxValue, getter, setter)
     return refresh
 end
 
-local setSpin
+local setSpin, setSpeed
 local refreshers = {}
 refreshers[#refreshers + 1] = toggleButton("AIM LOCK      [Q]", 82, function() return Config.AimLock end, function(v) Config.AimLock = v end)
 refreshers[#refreshers + 1] = toggleButton("AUTO SHOOT    [R]", 122, function() return Config.AutoShoot end, function(v) Config.AutoShoot = v end)
 refreshers[#refreshers + 1] = toggleButton("SPINBOT       [E]", 162, function() return Config.SpinBot end, function(v) setSpin(v) end)
 refreshers[#refreshers + 1] = toggleButton("TEAM CHECK", 202, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("WALL CHECK", 242, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
-refreshers[#refreshers + 1] = makeSlider("AIM FOV", 282, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
-refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 328, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
+refreshers[#refreshers + 1] = toggleButton("SPEEDHACK     [T]", 282, function() return Config.SpeedHack end, function(v) setSpeed(v) end)
+refreshers[#refreshers + 1] = makeSlider("AIM FOV", 326, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
+refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 372, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
+refreshers[#refreshers + 1] = makeSlider("MOVE SPEED", 418, 16, 300, function() return Config.MoveSpeed end, function(v) Config.MoveSpeed = v; if Config.SpeedHack then local _, h = getCharacter(LocalPlayer); if h then h.WalkSpeed = v end end end)
 
 local renderConnection
-local unload = makeButton("UNLOAD / REMOVE", 376, 28)
+local unload = makeButton("UNLOAD / REMOVE", 466, 28)
 unload.BackgroundColor3 = Color3.fromRGB(54, 27, 35)
 unload.MouseButton1Click:Connect(function()
     if renderConnection then renderConnection:Disconnect() end
     local _, humanoid = getCharacter(LocalPlayer)
     if humanoid and State.OldAutoRotate ~= nil then humanoid.AutoRotate = State.OldAutoRotate end
+    if humanoid and State.OldWalkSpeed ~= nil then humanoid.WalkSpeed = State.OldWalkSpeed end
     ScreenGui:Destroy()
 end)
 ScreenGui.Destroying:Connect(function()
     if renderConnection then renderConnection:Disconnect() end
     local _, humanoid = getCharacter(LocalPlayer)
     if humanoid and State.OldAutoRotate ~= nil then humanoid.AutoRotate = State.OldAutoRotate end
+    if humanoid and State.OldWalkSpeed ~= nil then humanoid.WalkSpeed = State.OldWalkSpeed end
 end)
 
 local FOVCircle = Instance.new("Frame")
@@ -285,9 +289,26 @@ setSpin = function(enabled)
     for _, refresh in ipairs(refreshers) do pcall(refresh) end
 end
 
+setSpeed = function(enabled)
+    Config.SpeedHack = enabled
+    local _, humanoid = getCharacter(LocalPlayer)
+    if humanoid then
+        if enabled then
+            if State.OldWalkSpeed == nil then State.OldWalkSpeed = humanoid.WalkSpeed end
+            humanoid.WalkSpeed = Config.MoveSpeed
+        elseif State.OldWalkSpeed ~= nil then
+            humanoid.WalkSpeed = State.OldWalkSpeed
+            State.OldWalkSpeed = nil
+        end
+    end
+    for _, refresh in ipairs(refreshers) do pcall(refresh) end
+end
+
 LocalPlayer.CharacterAdded:Connect(function()
     task.wait(0.5)
+    State.OldWalkSpeed = nil
     if Config.SpinBot then setSpin(true) end
+    if Config.SpeedHack then setSpeed(true) end
 end)
 
 UserInputService.InputBegan:Connect(function(input, processed)
@@ -295,7 +316,8 @@ UserInputService.InputBegan:Connect(function(input, processed)
     if input.KeyCode == Enum.KeyCode.RightShift then Panel.Visible = not Panel.Visible
     elseif input.KeyCode == Enum.KeyCode.Q then Config.AimLock = not Config.AimLock
     elseif input.KeyCode == Enum.KeyCode.E then setSpin(not Config.SpinBot)
-    elseif input.KeyCode == Enum.KeyCode.R then Config.AutoShoot = not Config.AutoShoot end
+    elseif input.KeyCode == Enum.KeyCode.R then Config.AutoShoot = not Config.AutoShoot
+    elseif input.KeyCode == Enum.KeyCode.T then setSpeed(not Config.SpeedHack) end
     for _, refresh in ipairs(refreshers) do pcall(refresh) end
 end)
 
@@ -326,6 +348,14 @@ renderConnection = RunService.RenderStepped:Connect(function(dt)
     FOVCircle.Position = UDim2.fromOffset(viewport.X * 0.5, viewport.Y * 0.5)
     FOVCircle.Size = UDim2.fromOffset(Config.AimFOV * 2, Config.AimFOV * 2)
     FOVCircle.Visible = Config.AimLock or Config.AutoShoot
+
+    if Config.SpeedHack then
+        local _, humanoid = getCharacter(LocalPlayer)
+        if humanoid then
+            if State.OldWalkSpeed == nil then State.OldWalkSpeed = humanoid.WalkSpeed end
+            humanoid.WalkSpeed = Config.MoveSpeed
+        end
+    end
 
     if Config.SpinBot then
         local character, _, _, root = getCharacter(LocalPlayer)
@@ -358,4 +388,4 @@ renderConnection = RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-print("[VOID HvH] Loaded | Q Aim | E Spin | R Auto Shoot | RightShift Menu")
+print("[VOID HvH] Loaded | Q Aim | E Spin | R Auto Shoot | T Speed | RightShift Menu")
