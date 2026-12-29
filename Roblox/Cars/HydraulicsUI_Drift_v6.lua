@@ -1017,7 +1017,7 @@ local function toggleHydra()
             local groundedWheels = getGroundedWheelCount(activeCar, HYDRA_HOP.GROUND_RAY_LENGTH)
             local verticalSpeed = math.abs(currentChassis.AssemblyLinearVelocity.Y)
 
-            -- Only hop after the car has settled on at least three wheels.
+            -- Only hop after the car has settled on at least two wheels.
             if groundedWheels >= HYDRA_HOP.MIN_GROUNDED_WHEELS
                 and verticalSpeed <= HYDRA_HOP.SETTLE_SPEED
                 and not hydraForce then
