@@ -5,7 +5,7 @@ Client-side Roblox Lua toolset intended for private HvH/PvP servers where client
 ## Loadstring
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-code/-/main/void.lua?v=63efb296"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-code/-/main/void.lua?v=9245d336"))()
 ```
 
 ## Controls
@@ -14,7 +14,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-c
 - `E` — SpinBot
 - `R` — Auto Shoot
 - `T` — SpeedHack toggle
-- `WALKSPEED` slider — choose 16–300 in the menu (place it below the SpeedHack toggle)
+- `N` — Noclip toggle
+- `WALKSPEED` slider — choose 16–300 in the menu.
 - `RightShift` — show/hide menu
 - Drag the menu by its header.
 
@@ -24,7 +25,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-c
 - Optional team and line-of-sight checks.
 - Camera aim lock with smoothing.
 - SpinBot with adjustable rotation speed.
-- SpeedHack toggle with adjustable client-side WalkSpeed (16–300).
+- SpeedHack toggle with adjustable WalkSpeed and horizontal movement velocity (16–300).
+- Noclip toggle that disables local character-part collisions and restores them on disable/unload.
 - Auto Shoot while a target is selected.
 - Adjustable FOV and unload button.
 
