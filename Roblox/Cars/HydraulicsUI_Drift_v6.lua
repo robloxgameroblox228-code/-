@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HSHOW1"
+local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HYDROCONTROLS1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1330,292 +1330,354 @@ end)
 
 
 -- ==========================================
--- HYDRAULIC SHOW: isolated parked-car suspension choreography
--- Uses only the existing four SpringConstraints. Legacy modes are untouched.
+
 -- ==========================================
-local showActive = false
-local showGeneration = 0
-local showCar = nil
-local showCoroutine = nil
-local showConnections = {}
+-- HYDRO CONTROLS: independent selectable hydraulic poses
+-- Isolated add-on. Legacy hop/drift/lean/sway functions remain unchanged.
+-- ==========================================
+local hydroMode = nil
+local hydroGeneration = 0
+local hydroCar = nil
+local hydroSprings = nil
+local hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
+local hydroAnimationThread = nil
+local hydroBounceThread = nil
+local hydroUiConnections = {}
+local hydroHeartbeatConnection = nil
 
-local showButton = Instance.new("TextButton")
-showButton.Name = "HydraulicShowButton"
-showButton.Size = UDim2.new(0, 46, 0, 35)
-showButton.Position = UDim2.new(0, 20, 0.5, 43)
-showButton.BackgroundColor3 = Color3.fromRGB(21, 33, 38)
-showButton.Text = "SHOW"
-showButton.TextColor3 = Color3.fromRGB(85, 235, 230)
-showButton.Font = Enum.Font.GothamBold
-showButton.TextSize = 10
-showButton.BorderSizePixel = 0
-showButton.ZIndex = 25
-showButton.Parent = ScreenGui
-Instance.new("UICorner", showButton).CornerRadius = UDim.new(0, 8)
-local showButtonStroke = Instance.new("UIStroke")
-showButtonStroke.Color = Color3.fromRGB(0, 205, 215)
-showButtonStroke.Transparency = 0.2
-showButtonStroke.Thickness = 1
-showButtonStroke.Parent = showButton
+local HYDRO_POSES = {
+    NOSE_UP = {label = "NOSE UP", values = {FL = 0.20, FR = 0.20, RL = -0.08, RR = -0.08}},
+    REAR_UP = {label = "REAR UP", values = {FL = -0.08, FR = -0.08, RL = 0.20, RR = 0.20}},
+    LEFT_TILT = {label = "LEFT TILT", values = {FL = 0.18, FR = -0.10, RL = 0.18, RR = -0.10}},
+    RIGHT_TILT = {label = "RIGHT TILT", values = {FL = -0.10, FR = 0.18, RL = -0.10, RR = 0.18}},
+    THREE_WHEEL = {label = "3-WHEEL", values = {FL = 0.23, FR = -0.08, RL = -0.08, RR = 0.23}},
+    DIAGONAL = {label = "DIAGONAL", values = {FL = 0.18, FR = -0.10, RL = -0.10, RR = 0.18}},
+    LOWRIDER = {label = "LOWRIDER", values = {FL = -0.18, FR = -0.18, RL = -0.18, RR = -0.18}},
+    HIGH_RIDE = {label = "HIGH RIDE", values = {FL = 0.16, FR = 0.16, RL = 0.16, RR = 0.16}},
+}
 
-local showPanel = Instance.new("Frame")
-showPanel.Name = "HydraulicShowPanel"
-showPanel.Size = UDim2.new(0, 218, 0, 136)
-showPanel.Position = UDim2.new(0, 250, 0.5, -68)
-showPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
-showPanel.BorderSizePixel = 0
-showPanel.Visible = false
-showPanel.ZIndex = 25
-showPanel.Parent = ScreenGui
-Instance.new("UICorner", showPanel).CornerRadius = UDim.new(0, 10)
-local showPanelStroke = Instance.new("UIStroke")
-showPanelStroke.Color = Color3.fromRGB(0, 205, 215)
-showPanelStroke.Transparency = 0.22
-showPanelStroke.Thickness = 1
-showPanelStroke.Parent = showPanel
+local hydroButton = Instance.new("TextButton")
+hydroButton.Name = "HydroControlsToggle"
+hydroButton.Size = UDim2.new(0, 46, 0, 35)
+hydroButton.Position = UDim2.new(0, 20, 0.5, 43)
+hydroButton.BackgroundColor3 = Color3.fromRGB(18, 30, 35)
+hydroButton.Text = "HYDRO"
+hydroButton.TextColor3 = Color3.fromRGB(85, 235, 230)
+hydroButton.Font = Enum.Font.GothamBold
+hydroButton.TextSize = 9
+hydroButton.BorderSizePixel = 0
+hydroButton.ZIndex = 25
+hydroButton.Parent = ScreenGui
+Instance.new("UICorner", hydroButton).CornerRadius = UDim.new(0, 8)
+local hydroButtonStroke = Instance.new("UIStroke")
+hydroButtonStroke.Color = Color3.fromRGB(0, 205, 215)
+hydroButtonStroke.Transparency = 0.2
+hydroButtonStroke.Thickness = 1
+hydroButtonStroke.Parent = hydroButton
 
-local showTitle = Instance.new("TextLabel")
-showTitle.Size = UDim2.new(1, -38, 0, 22)
-showTitle.Position = UDim2.new(0, 10, 0, 8)
-showTitle.BackgroundTransparency = 1
-showTitle.Text = "HYDRAULIC SHOW"
-showTitle.TextColor3 = Color3.fromRGB(100, 245, 235)
-showTitle.Font = Enum.Font.GothamBold
-showTitle.TextSize = 12
-showTitle.TextXAlignment = Enum.TextXAlignment.Left
-showTitle.ZIndex = 26
-showTitle.Parent = showPanel
+local hydroPanel = Instance.new("Frame")
+hydroPanel.Name = "HydroControlsPanel"
+hydroPanel.Size = UDim2.new(0, 232, 0, 276)
+hydroPanel.Position = UDim2.new(0, 250, 0.5, -138)
+hydroPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
+hydroPanel.BorderSizePixel = 0
+hydroPanel.Visible = false
+hydroPanel.ZIndex = 25
+hydroPanel.Parent = ScreenGui
+Instance.new("UICorner", hydroPanel).CornerRadius = UDim.new(0, 10)
+local hydroPanelStroke = Instance.new("UIStroke")
+hydroPanelStroke.Color = Color3.fromRGB(0, 205, 215)
+hydroPanelStroke.Transparency = 0.22
+hydroPanelStroke.Thickness = 1
+hydroPanelStroke.Parent = hydroPanel
 
-local showClose = Instance.new("TextButton")
-showClose.Size = UDim2.new(0, 22, 0, 22)
-showClose.Position = UDim2.new(1, -30, 0, 7)
-showClose.BackgroundColor3 = Color3.fromRGB(40, 48, 52)
-showClose.Text = "×"
-showClose.TextColor3 = Color3.fromRGB(225, 235, 235)
-showClose.Font = Enum.Font.GothamBold
-showClose.TextSize = 15
-showClose.BorderSizePixel = 0
-showClose.ZIndex = 27
-showClose.Parent = showPanel
-Instance.new("UICorner", showClose).CornerRadius = UDim.new(0, 5)
+local hydroTitle = Instance.new("TextLabel")
+hydroTitle.Size = UDim2.new(1, -42, 0, 22)
+hydroTitle.Position = UDim2.new(0, 10, 0, 8)
+hydroTitle.BackgroundTransparency = 1
+hydroTitle.Text = "HYDRO CONTROLS"
+hydroTitle.TextColor3 = Color3.fromRGB(100, 245, 235)
+hydroTitle.Font = Enum.Font.GothamBold
+hydroTitle.TextSize = 12
+hydroTitle.TextXAlignment = Enum.TextXAlignment.Left
+hydroTitle.ZIndex = 26
+hydroTitle.Parent = hydroPanel
 
-local showSubtitle = Instance.new("TextLabel")
-showSubtitle.Size = UDim2.new(1, -20, 0, 26)
-showSubtitle.Position = UDim2.new(0, 10, 0, 34)
-showSubtitle.BackgroundTransparency = 1
-showSubtitle.Text = "СЕРИЯ ГИДРАВЛИЧЕСКИХ ПОЗ"
-showSubtitle.TextColor3 = Color3.fromRGB(165, 185, 190)
-showSubtitle.Font = Enum.Font.GothamBold
-showSubtitle.TextSize = 9
-showSubtitle.TextXAlignment = Enum.TextXAlignment.Left
-showSubtitle.ZIndex = 26
-showSubtitle.Parent = showPanel
+local hydroClose = Instance.new("TextButton")
+hydroClose.Size = UDim2.new(0, 22, 0, 22)
+hydroClose.Position = UDim2.new(1, -30, 0, 7)
+hydroClose.BackgroundColor3 = Color3.fromRGB(40, 48, 52)
+hydroClose.Text = "×"
+hydroClose.TextColor3 = Color3.fromRGB(225, 235, 235)
+hydroClose.Font = Enum.Font.GothamBold
+hydroClose.TextSize = 15
+hydroClose.BorderSizePixel = 0
+hydroClose.ZIndex = 27
+hydroClose.Parent = hydroPanel
+Instance.new("UICorner", hydroClose).CornerRadius = UDim.new(0, 5)
 
-local showStage = Instance.new("TextLabel")
-showStage.Size = UDim2.new(1, -20, 0, 24)
-showStage.Position = UDim2.new(0, 10, 0, 60)
-showStage.BackgroundTransparency = 1
-showStage.Text = "ГОТОВ • ОСТАНОВИ МАШИНУ"
-showStage.TextColor3 = Color3.fromRGB(235, 240, 240)
-showStage.Font = Enum.Font.GothamBold
-showStage.TextSize = 10
-showStage.TextXAlignment = Enum.TextXAlignment.Left
-showStage.ZIndex = 26
-showStage.Parent = showPanel
+local hydroStatus = Instance.new("TextLabel")
+hydroStatus.Size = UDim2.new(1, -20, 0, 23)
+hydroStatus.Position = UDim2.new(0, 10, 0, 34)
+hydroStatus.BackgroundColor3 = Color3.fromRGB(25, 34, 38)
+hydroStatus.Text = "ГОТОВ • ВЫБЕРИ РЕЖИМ"
+hydroStatus.TextColor3 = Color3.fromRGB(205, 225, 226)
+hydroStatus.Font = Enum.Font.GothamBold
+hydroStatus.TextSize = 9
+hydroStatus.BorderSizePixel = 0
+hydroStatus.ZIndex = 26
+hydroStatus.Parent = hydroPanel
+Instance.new("UICorner", hydroStatus).CornerRadius = UDim.new(0, 5)
 
-local showProgressBack = Instance.new("Frame")
-showProgressBack.Size = UDim2.new(1, -20, 0, 7)
-showProgressBack.Position = UDim2.new(0, 10, 0, 88)
-showProgressBack.BackgroundColor3 = Color3.fromRGB(43, 53, 57)
-showProgressBack.BorderSizePixel = 0
-showProgressBack.ZIndex = 26
-showProgressBack.Parent = showPanel
-Instance.new("UICorner", showProgressBack).CornerRadius = UDim.new(1, 0)
-
-local showProgressFill = Instance.new("Frame")
-showProgressFill.Size = UDim2.new(0, 0, 1, 0)
-showProgressFill.BackgroundColor3 = Color3.fromRGB(0, 210, 205)
-showProgressFill.BorderSizePixel = 0
-showProgressFill.ZIndex = 27
-showProgressFill.Parent = showProgressBack
-Instance.new("UICorner", showProgressFill).CornerRadius = UDim.new(1, 0)
-
-local showHint = Instance.new("TextLabel")
-showHint.Size = UDim2.new(1, -20, 0, 21)
-showHint.Position = UDim2.new(0, 10, 0, 103)
-showHint.BackgroundTransparency = 1
-showHint.Text = "ТОЛЬКО НА МЕСТЕ • НЕ В ДВИЖЕНИИ"
-showHint.TextColor3 = Color3.fromRGB(125, 145, 150)
-showHint.Font = Enum.Font.Gotham
-showHint.TextSize = 8
-showHint.TextXAlignment = Enum.TextXAlignment.Left
-showHint.ZIndex = 26
-showHint.Parent = showPanel
-
-local function setShowProgress(index, count, label)
-    showStage.Text = label
-    showProgressFill.Size = UDim2.new(math.clamp(index / count, 0, 1), 0, 1, 0)
+local hydroModeButtons = {}
+local function updateHydroButtons()
+    for name, button in pairs(hydroModeButtons) do
+        local active = hydroMode == name
+        button.BackgroundColor3 = active and Color3.fromRGB(0, 115, 126) or Color3.fromRGB(34, 46, 51)
+        button.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(220, 232, 234)
+        local pose = HYDRO_POSES[name]
+        button.Text = (active and "● " or "") .. (pose and pose.label or "BOUNCE")
+    end
+    if hydroMode == "BOUNCE" then
+        hydroStatus.Text = "BOUNCE • АКТИВЕН"
+    elseif hydroMode and HYDRO_POSES[hydroMode] then
+        hydroStatus.Text = HYDRO_POSES[hydroMode].label .. " • АКТИВЕН"
+    elseif hydroMode == nil then
+        hydroStatus.Text = "ГОТОВ • ВЫБЕРИ РЕЖИМ"
+    end
 end
 
-local function stopHydraulicShow(message)
-    if not showActive then return end
-    showActive = false
-    showGeneration += 1
-    local car = showCar
-    if car and suspensionCar == car then
-        for spring in pairs(suspensionPulses) do
-            suspensionPulses[spring] = 0
-        end
-        applySuspensionSettings()
-    end
-    showCar = nil
-    showCoroutine = nil
-    showButton.Text = "SHOW"
-    showButton.BackgroundColor3 = Color3.fromRGB(21, 33, 38)
-    showStage.Text = message or "ОСТАНОВЛЕНО"
-    showProgressFill.Size = UDim2.new(0, 0, 1, 0)
+local function createHydroModeButton(name, label, x, y, width)
+    local button = Instance.new("TextButton")
+    button.Name = "Hydro_" .. name
+    button.Size = UDim2.new(0, width, 0, 27)
+    button.Position = UDim2.new(0, x, 0, y)
+    button.BackgroundColor3 = Color3.fromRGB(34, 46, 51)
+    button.Text = label
+    button.TextColor3 = Color3.fromRGB(220, 232, 234)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 9
+    button.BorderSizePixel = 0
+    button.AutoButtonColor = true
+    button.ZIndex = 26
+    button.Parent = hydroPanel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+    hydroModeButtons[name] = button
+    return button
 end
 
-local function startHydraulicShow()
-    local car = getVehicle()
-    if not car then
-        showPanel.Visible = true
-        showStage.Text = "СНАЧАЛА СЯДЬ ЗА РУЛЬ"
-        return
-    end
+local function hydroHasConflictingMode()
+    return isHydraOn or isSwayOn or isLeanOn or isDriftOn or isDrift2On or isWaveHopOn
+end
 
-    local chassis = getChassis(car)
-    if not chassis then
-        showPanel.Visible = true
-        showStage.Text = "НЕ НАЙДЕН КОРПУС МАШИНЫ"
-        return
-    end
-
-    if chassis.AssemblyLinearVelocity.Magnitude > 1.5 then
-        showPanel.Visible = true
-        showStage.Text = "ОСТАНОВИ МАШИНУ ПЕРЕД ШОУ"
-        return
-    end
-
-    if isHydraOn or isSwayOn or isLeanOn or isDriftOn or isDrift2On or isWaveHopOn then
-        showPanel.Visible = true
-        showStage.Text = "СНАЧАЛА ВЫКЛЮЧИ ДРУГИЕ РЕЖИМЫ"
-        return
-    end
-
-    if not prepareSuspensionState(car) then
-        showPanel.Visible = true
-        showStage.Text = "НЕ НАЙДЕНЫ 4 ПРУЖИНЫ"
-        return
-    end
-
+local function getHydroSpringMap(car)
+    if not car or not prepareSuspensionState(car) then return nil end
     local wheels = car:FindFirstChild("Wheels")
-    if not wheels then return end
-    local springByWheel = {}
+    if not wheels then return nil end
+    local result = {}
     for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
         local wheel = wheels:FindFirstChild(wheelName)
         local spring = wheel and wheel:FindFirstChild("Spring")
-        if not spring or not spring:IsA("SpringConstraint") then
-            showStage.Text = "НЕ НАЙДЕНА ПРУЖИНА " .. wheelName
-            return
-        end
-        springByWheel[wheelName] = spring
+        if not spring or not spring:IsA("SpringConstraint") then return nil end
+        result[wheelName] = spring
     end
+    return result
+end
 
-    showPanel.Visible = true
-    showActive = true
-    showCar = car
-    showGeneration += 1
-    local myGeneration = showGeneration
-    showButton.Text = "STOP"
-    showButton.BackgroundColor3 = Color3.fromRGB(106, 40, 45)
-    showProgressFill.Size = UDim2.new(0, 0, 1, 0)
-
-    local zeroPose = {FL = 0, FR = 0, RL = 0, RR = 0}
-    local choreography = {
-        {name = "LOW STANCE", pose = {FL = -0.14, FR = -0.14, RL = -0.14, RR = -0.14}},
-        {name = "NOSE RAISE", pose = {FL = 0.20, FR = 0.20, RL = -0.10, RR = -0.10}},
-        {name = "REAR RAISE", pose = {FL = -0.10, FR = -0.10, RL = 0.20, RR = 0.20}},
-        {name = "LEFT SIDE", pose = {FL = 0.18, FR = -0.10, RL = 0.18, RR = -0.10}},
-        {name = "RIGHT SIDE", pose = {FL = -0.10, FR = 0.18, RL = -0.10, RR = 0.18}},
-        {name = "CROSS DIAGONAL", pose = {FL = 0.17, FR = -0.12, RL = -0.12, RR = 0.17}},
-        {name = "FULL LIFT", pose = {FL = 0.16, FR = 0.16, RL = 0.16, RR = 0.16}},
-    }
-
-    local function transitionPose(fromPose, toPose, duration, generation)
-        local startedAt = os.clock()
-        while true do
-            if generation ~= showGeneration or not showActive then return false end
-            if getVehicle() ~= car or suspensionCar ~= car then return false end
-            local alpha = math.clamp((os.clock() - startedAt) / duration, 0, 1)
-            local eased = alpha * alpha * (3 - 2 * alpha)
-            for wheelName, spring in pairs(springByWheel) do
-                local fromValue = fromPose[wheelName] or 0
-                local toValue = toPose[wheelName] or 0
-                suspensionPulses[spring] = fromValue + (toValue - fromValue) * eased
-            end
-            applySuspensionSettings()
-            if alpha >= 1 then break end
-            task.wait()
+local function hydroTransition(target, duration, generation, car, springMap)
+    local from = {FL = hydroCurrentPose.FL, FR = hydroCurrentPose.FR, RL = hydroCurrentPose.RL, RR = hydroCurrentPose.RR}
+    local started = os.clock()
+    while true do
+        if generation ~= hydroGeneration or suspensionCar ~= car then return false end
+        local alpha = math.clamp((os.clock() - started) / duration, 0, 1)
+        local eased = alpha * alpha * (3 - 2 * alpha)
+        for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
+            local value = from[wheelName] + ((target[wheelName] or 0) - from[wheelName]) * eased
+            hydroCurrentPose[wheelName] = value
+            suspensionPulses[springMap[wheelName]] = value
         end
-        return true
+        applySuspensionSettings()
+        if alpha >= 1 then break end
+        task.wait()
     end
+    return true
+end
 
-    showCoroutine = task.spawn(function()
-        local currentPose = zeroPose
-        for index, step in ipairs(choreography) do
-            if myGeneration ~= showGeneration or not showActive then return end
-            if getVehicle() ~= car or suspensionCar ~= car then
-                stopHydraulicShow("МАШИНА СМЕНИЛАСЬ")
-                return
-            end
-            setShowProgress(index - 1, #choreography, step.name)
-            if not transitionPose(currentPose, step.pose, 0.48, myGeneration) then
-                if myGeneration == showGeneration then
-                    stopHydraulicShow("ШОУ ПРЕРВАНО")
+local function stopHydroControls(reason, smooth)
+    if not hydroMode and not hydroCar then return end
+    local car = hydroCar
+    hydroMode = nil
+    hydroGeneration += 1
+    local generation = hydroGeneration
+    safeCancel(hydroBounceThread)
+    hydroBounceThread = nil
+    safeCancel(hydroAnimationThread)
+    hydroAnimationThread = nil
+
+    if car and suspensionCar == car and hydroSprings then
+        if smooth then
+            hydroAnimationThread = task.spawn(function()
+                hydroTransition({FL = 0, FR = 0, RL = 0, RR = 0}, 0.22, generation, car, hydroSprings)
+                if generation == hydroGeneration then
+                    hydroCar = nil
+                    hydroSprings = nil
+                    hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
                 end
-                return
-            end
-            currentPose = step.pose
-            task.wait(0.16)
-        end
-
-        setShowProgress(#choreography, #choreography, "SIGNATURE FINISH")
-        if not transitionPose(currentPose, zeroPose, 0.42, myGeneration) then
-            if myGeneration == showGeneration then
-                stopHydraulicShow("ШОУ ПРЕРВАНО")
-            end
-            return
-        end
-
-        if myGeneration == showGeneration then
-            for _, spring in pairs(springByWheel) do
-                suspensionPulses[spring] = 0
+            end)
+        else
+            for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
+                local spring = hydroSprings[wheelName]
+                if spring then suspensionPulses[spring] = 0 end
             end
             applySuspensionSettings()
-            showActive = false
-            showCar = nil
-            showCoroutine = nil
-            showButton.Text = "SHOW"
-            showButton.BackgroundColor3 = Color3.fromRGB(21, 33, 38)
-            showStage.Text = "ГОТОВО • ЕЩЁ РАЗ?"
-            showProgressFill.Size = UDim2.new(1, 0, 1, 0)
+            hydroCar = nil
+            hydroSprings = nil
+            hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
+        end
+    else
+        hydroCar = nil
+        hydroSprings = nil
+        hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
+    end
+    updateHydroButtons()
+    if reason then hydroStatus.Text = reason end
+end
+
+local function toggleHydroMode(name)
+    if hydroMode == name then
+        stopHydroControls("РЕЖИМ ВЫКЛЮЧЕН", true)
+        return
+    end
+
+    local car = getVehicle()
+    local chassis = car and getChassis(car)
+    if not car or not chassis then
+        hydroPanel.Visible = true
+        hydroStatus.Text = "СЯДЬ НА ВОДИТЕЛЬСКОЕ МЕСТО"
+        return
+    end
+    if chassis.AssemblyLinearVelocity.Magnitude > 1.5 then
+        hydroPanel.Visible = true
+        hydroStatus.Text = "ОСТАНОВИСЬ ПЕРЕД ВКЛЮЧЕНИЕМ"
+        return
+    end
+    if hydroHasConflictingMode() then
+        hydroPanel.Visible = true
+        hydroStatus.Text = "ВЫКЛЮЧИ СТАРЫЕ РЕЖИМЫ"
+        return
+    end
+
+    local springMap = getHydroSpringMap(car)
+    if not springMap then
+        hydroPanel.Visible = true
+        hydroStatus.Text = "НУЖНЫ 4 ПРУЖИНЫ FL/FR/RL/RR"
+        return
+    end
+
+    local target = HYDRO_POSES[name] and HYDRO_POSES[name].values
+    if not target and name ~= "BOUNCE" then return end
+
+    hydroGeneration += 1
+    local generation = hydroGeneration
+    safeCancel(hydroAnimationThread)
+    safeCancel(hydroBounceThread)
+    hydroAnimationThread = nil
+    hydroBounceThread = nil
+    hydroMode = name
+    hydroCar = car
+    hydroSprings = springMap
+    updateHydroButtons()
+
+    hydroAnimationThread = task.spawn(function()
+        local initialTarget = target or HYDRO_POSES.NOSE_UP.values
+        if not hydroTransition(initialTarget, 0.38, generation, car, springMap) then return end
+        if name == "BOUNCE" then
+            local front = HYDRO_POSES.NOSE_UP.values
+            local rear = HYDRO_POSES.REAR_UP.values
+            hydroBounceThread = task.spawn(function()
+                local frontNext = false
+                while generation == hydroGeneration and hydroMode == "BOUNCE" do
+                    frontNext = not frontNext
+                    if not hydroTransition(frontNext and front or rear, 0.34, generation, car, springMap) then break end
+                    task.wait(0.10)
+                end
+            end)
         end
     end)
 end
 
-showConnections[#showConnections + 1] = showButton.MouseButton1Click:Connect(function()
-    if showActive then
-        stopHydraulicShow("ОСТАНОВЛЕНО")
-    else
-        startHydraulicShow()
-    end
-end)
-showConnections[#showConnections + 1] = showClose.MouseButton1Click:Connect(function()
-    showPanel.Visible = false
+local hydroModeLayout = {
+    {"NOSE_UP", "NOSE UP", 10, 66},
+    {"REAR_UP", "REAR UP", 120, 66},
+    {"LEFT_TILT", "LEFT TILT", 10, 99},
+    {"RIGHT_TILT", "RIGHT TILT", 120, 99},
+    {"THREE_WHEEL", "3-WHEEL", 10, 132},
+    {"DIAGONAL", "DIAGONAL", 120, 132},
+    {"LOWRIDER", "LOWRIDER", 10, 165},
+    {"HIGH_RIDE", "HIGH RIDE", 120, 165},
+}
+for _, entry in ipairs(hydroModeLayout) do
+    local name, label, x, y = entry[1], entry[2], entry[3], entry[4]
+    local button = createHydroModeButton(name, label, x, y, 102)
+    hydroUiConnections[#hydroUiConnections + 1] = button.MouseButton1Click:Connect(function()
+        toggleHydroMode(name)
+    end)
+end
+
+local bounceButton = createHydroModeButton("BOUNCE", "HYDRO BOUNCE", 10, 198, 102)
+hydroUiConnections[#hydroUiConnections + 1] = bounceButton.MouseButton1Click:Connect(function()
+    toggleHydroMode("BOUNCE")
 end)
 
--- ==========================================
+local resetHydroButton = Instance.new("TextButton")
+resetHydroButton.Size = UDim2.new(0, 102, 0, 27)
+resetHydroButton.Position = UDim2.new(0, 120, 0, 198)
+resetHydroButton.BackgroundColor3 = Color3.fromRGB(75, 58, 31)
+resetHydroButton.Text = "RESET"
+resetHydroButton.TextColor3 = Color3.fromRGB(255, 230, 180)
+resetHydroButton.Font = Enum.Font.GothamBold
+resetHydroButton.TextSize = 9
+resetHydroButton.BorderSizePixel = 0
+resetHydroButton.ZIndex = 26
+resetHydroButton.Parent = hydroPanel
+Instance.new("UICorner", resetHydroButton).CornerRadius = UDim.new(0, 6)
+hydroUiConnections[#hydroUiConnections + 1] = resetHydroButton.MouseButton1Click:Connect(function()
+    stopHydroControls("ПОДВЕСКА В НУЛЕ", true)
+end)
+
+local hydroHint = Instance.new("TextLabel")
+hydroHint.Size = UDim2.new(1, -20, 0, 25)
+hydroHint.Position = UDim2.new(0, 10, 0, 236)
+hydroHint.BackgroundTransparency = 1
+hydroHint.Text = "НА МЕСТЕ • ОДИН РЕЖИМ ЗА РАЗ"
+hydroHint.TextColor3 = Color3.fromRGB(125, 145, 150)
+hydroHint.Font = Enum.Font.Gotham
+hydroHint.TextSize = 8
+hydroHint.ZIndex = 26
+hydroHint.Parent = hydroPanel
+
+hydroUiConnections[#hydroUiConnections + 1] = hydroButton.MouseButton1Click:Connect(function()
+    hydroPanel.Visible = not hydroPanel.Visible
+    hydroButton.Text = hydroPanel.Visible and "HIDE" or "HYDRO"
+end)
+hydroUiConnections[#hydroUiConnections + 1] = hydroClose.MouseButton1Click:Connect(function()
+    hydroPanel.Visible = false
+    hydroButton.Text = "HYDRO"
+end)
+
+hydroHeartbeatConnection = RunService.Heartbeat:Connect(function()
+    if not hydroMode or not hydroCar then return end
+    local activeCar = getVehicle()
+    local chassis = activeCar and getChassis(activeCar)
+    if activeCar ~= hydroCar or not chassis then
+        stopHydroControls("МАШИНА СМЕНИЛАСЬ", false)
+        return
+    end
+    if chassis.AssemblyLinearVelocity.Magnitude > 1.5 or hydroHasConflictingMode() then
+        stopHydroControls("АВТОСБРОС • МАШИНА ДВИЖЕТСЯ / ДРУГОЙ РЕЖИМ", true)
+    end
+end)
+
 -- 7. ЗАВЕРШЕНИЕ И ОЧИСТКА
 -- ==========================================
 local stopEventConnection
@@ -1623,6 +1685,16 @@ local shuttingDown = false
 local function shutdown(removeGui)
     if shuttingDown then return end
     shuttingDown = true
+
+    if hydroMode then stopHydroControls("СКРИПТ ОСТАНОВЛЕН", false) end
+    if hydroHeartbeatConnection then
+        pcall(function() hydroHeartbeatConnection:Disconnect() end)
+        hydroHeartbeatConnection = nil
+    end
+    for _, connection in ipairs(hydroUiConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(hydroUiConnections)
 
     if showActive then stopHydraulicShow("СКРИПТ ОСТАНОВЛЕН") end
     for _, connection in ipairs(showConnections) do
