@@ -67,8 +67,9 @@ local WAVE_HOP = {
 }
 
 local SUSPENSION = {
-    MIN_OFFSET = -0.30,
-    MAX_OFFSET = 0.30,
+    -- Wider ride-height range: negative lowers, positive raises, zero restores stock.
+    MIN_OFFSET = -0.75,
+    MAX_OFFSET = 0.75,
     STEP = 0.05,
 }
 
