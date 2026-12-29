@@ -10,12 +10,11 @@ local player = game.Players.LocalPlayer
 local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
 
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.4.0-LIFT-HOP-ARMED-STUNTS"
+local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -40,19 +39,10 @@ stopEvent.Parent = pg
 -- ==========================================
 local currentCar, hydraCar, swayCar, leanCar, driftCar = nil, nil, nil, nil, nil
 local isHydraOn, isSwayOn, isLeanOn, isDriftOn = false, false, false, false
-local hydraAttachment, hydraForce = nil, nil
 local isDrift2On = false
 local drift2Car, drift2Coroutine = nil, nil
 local hydraCoroutine, swayCoroutine, leanCoroutine, driftCoroutine = nil, nil, nil, nil
 local btnHydra, btnSway, btnLean, btnDrift, btnDrift2, btnWaveHop
-local btnStuntOpen, btnBackflip, btnFrontflip, btnBarrelLeft, btnBarrelRight, btnYaw360, btnAirBrake
-local toggleStuntPanel
-local isStuntOn, isAirBrakeOn = false, false
-local stuntCar, stuntCoroutine, stuntMode = nil, nil, nil
-local armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
-local stuntAttachment, stuntTorque = nil, nil
-local airBrakeCar, airBrakeAttachment, airBrakeTorque = nil, nil, nil
-local isStuntPanelOpen = false
 local leanTuneData, originalLeanSpeedLimit = nil, nil
 
 local waveHopCar, waveHopCoroutine = nil, nil
@@ -95,19 +85,6 @@ local WAVE_HOP = {
     CYCLE_TIME = 0.32,
 }
 
--- Repeatable hydraulic lift pulse. The actuator compensates gravity and adds
--- a short, smooth upward acceleration so the chassis actually leaves the ground.
-local HYDRA_HOP = {
-    GROUND_RAY_LENGTH = 1.55,
-    MIN_GROUNDED_WHEELS = 2,
-    SETTLE_SPEED = 3.2,
-    COOLDOWN = 1.05,
-    RAMP_TIME = 0.07,
-    HOLD_TIME = 0.12,
-    RELEASE_TIME = 0.07,
-    LIFT_ACCEL = 65,
-}
-
 local SUSPENSION = {
     -- Wider ride-height range: negative lowers, positive raises, zero restores stock.
     MIN_OFFSET = -0.75,
@@ -121,19 +98,6 @@ local SUSPENSION_TUNING = {
     STEP = 0.05,            -- 5% increments
     DRIFT2_STIFFNESS = 0.30,
     DRIFT2_DAMPING = 0.45,
-}
-
--- Air stunts are torque-controlled and only engage after all four wheels lose ground contact.
--- Values are based on the measured 34.52 assembly mass and 6.479 x 4.286 x 16.679 chassis.
-local STUNT = {
-    GROUND_RAY_LENGTH = 1.20,
-    MIN_AIR_SPEED = 8,
-    MAX_ANGULAR_RATE = 3.2,
-    MAX_ANGULAR_ACCEL = 4.8,
-    RESPONSE = 4.5,
-    MAX_DURATION = 7.0,
-    AIR_BRAKE_GAIN = 4.5,
-    AIR_BRAKE_MAX_ACCEL = 4.0,
 }
 
 -- Drift tuning. Suspension remains completely stock; only steering assist and launch boost are added.
@@ -167,43 +131,6 @@ local function getVehicle()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum or not hum.SeatPart then return nil end
     return hum.SeatPart:FindFirstAncestorOfClass("Model") or hum.SeatPart
-end
-
-local function getGroundedWheelCount(car, rayLength)
-    if not car then return 0 end
-    local wheels = car:FindFirstChild("Wheels")
-    if not wheels then return 0 end
-
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local excluded = {car}
-    if player.Character then table.insert(excluded, player.Character) end
-    params.FilterDescendantsInstances = excluded
-    params.IgnoreWater = false
-
-    local grounded = 0
-    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-        local wheel = wheels:FindFirstChild(wheelName)
-        local wheelPart = wheel and (
-            wheel:IsA("BasePart") and wheel or wheel:FindFirstChildWhichIsA("BasePart", true)
-        )
-        if wheelPart then
-            local hit = Workspace:Raycast(
-                wheelPart.Position,
-                Vector3.new(0, -rayLength, 0),
-                params
-            )
-            if hit and hit.Normal.Y > 0.35 then
-                grounded += 1
-            end
-        end
-    end
-    return grounded
-end
-
-local function smooth01(value)
-    local x = math.clamp(value, 0, 1)
-    return x * x * (3 - 2 * x)
 end
 
 local function restoreSuspensionState()
@@ -416,70 +343,6 @@ local function getSafeMass(chassis)
     return mass
 end
 
-local function getApproxInertia(chassis)
-    -- Box approximation around the measured chassis principal axes.
-    -- X = pitch, Y = yaw, Z = barrel roll.
-    local mass = getSafeMass(chassis)
-    local size = chassis.Size
-    local x, y, z = size.X, size.Y, size.Z
-    return Vector3.new(
-        math.max(mass * (y * y + z * z) / 12, 1),
-        math.max(mass * (x * x + z * z) / 12, 1),
-        math.max(mass * (x * x + y * y) / 12, 1)
-    )
-end
-
-local function isVehicleAirborne(car)
-    if not car then return false end
-    local wheels = car:FindFirstChild("Wheels")
-    if not wheels then return false end
-
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local excluded = {car}
-    if player.Character then table.insert(excluded, player.Character) end
-    params.FilterDescendantsInstances = excluded
-    params.IgnoreWater = false
-
-    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-        local wheel = wheels:FindFirstChild(wheelName)
-        local wheelPart = wheel and (
-            wheel:IsA("BasePart") and wheel or wheel:FindFirstChildWhichIsA("BasePart", true)
-        )
-        if not wheelPart then return false end
-
-        local hit = Workspace:Raycast(
-            wheelPart.Position,
-            Vector3.new(0, -STUNT.GROUND_RAY_LENGTH, 0),
-            params
-        )
-        if hit and hit.Normal.Y > 0.35 then
-            return false, wheelName
-        end
-    end
-
-    return true
-end
-
-local function createTorqueActuator(chassis, prefix)
-    local attachment = Instance.new("Attachment")
-    attachment.Name = prefix .. "_Attachment"
-    attachment.Parent = chassis
-
-    local actuator = Instance.new("Torque")
-    actuator.Name = prefix
-    actuator.Attachment0 = attachment
-    actuator.RelativeTo = Enum.ActuatorRelativeTo.World
-    actuator.Torque = Vector3.zero
-    actuator.Parent = chassis
-    return attachment, actuator
-end
-
-local function destroyTorqueActuator(attachment, actuator)
-    if actuator then pcall(function() actuator.Torque = Vector3.zero; actuator:Destroy() end) end
-    if attachment then pcall(function() attachment:Destroy() end) end
-end
-
 local function getRoll(chassis)
     local cf = chassis.CFrame
     local look = cf.LookVector
@@ -516,51 +379,15 @@ local function updateButtons()
         Color3.fromRGB(255, 110, 35), Color3.fromRGB(75, 35, 25))
     updateOneButton(btnWaveHop, "↗ ЗАД → ПЕРЕД", isWaveHopOn,
         Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
-    local function updateStuntButton(button, label, mode)
-        if not button then return end
-        local active = isStuntOn and stuntMode == mode
-        local armed = armedStuntMode == mode
-        if armed then
-            button.Text = label .. " • ОЖИДАНИЕ"
-            button.BackgroundColor3 = Color3.fromRGB(255, 190, 80)
-            button.TextColor3 = Color3.fromRGB(25, 20, 15)
-        else
-            updateOneButton(button, label, active,
-                Color3.fromRGB(255, 170, 55), Color3.fromRGB(45, 37, 25))
-        end
-    end
-    updateStuntButton(btnBackflip, "↶ BACKFLIP", "BACKFLIP")
-    updateStuntButton(btnFrontflip, "↷ FRONTFLIP", "FRONTFLIP")
-    updateStuntButton(btnBarrelLeft, "⟲ БОЧКА L", "BARREL LEFT")
-    updateStuntButton(btnBarrelRight, "⟳ БОЧКА R", "BARREL RIGHT")
-    updateStuntButton(btnYaw360, "↻ 360° YAW", "360 YAW")
-    updateOneButton(btnAirBrake, "🛬 AIR BRAKE", isAirBrakeOn,
-        Color3.fromRGB(0, 200, 220), Color3.fromRGB(30, 30, 30))
 end
 
 -- ==========================================
 -- 4. ФИЗИКА
 -- ==========================================
 local function stopHydra()
-    isHydraOn = false
-    safeCancel(hydraCoroutine)
-    hydraCoroutine = nil
-
-    if hydraForce then
-        pcall(function()
-            hydraForce.Force = Vector3.zero
-            hydraForce:Destroy()
-        end)
-    elseif hydraCar then
-        cleanTune(hydraCar, "Tune_Hydra")
-    end
-    if hydraAttachment then
-        pcall(function() hydraAttachment:Destroy() end)
-    end
-
-    hydraForce, hydraAttachment = nil, nil
-    hydraCar = nil
-    updateButtons()
+    isHydraOn = false; safeCancel(hydraCoroutine); hydraCoroutine = nil
+    if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
+    hydraCar = nil; updateButtons()
 end
 
 local function stopSway()
@@ -690,309 +517,7 @@ local function toggleWaveHop()
     end)
 end
 
--- ==========================================
--- 4.0.2 STUNT LAB: torque-based air manoeuvres
--- ==========================================
-local function stopAirBrake()
-    isAirBrakeOn = false
-    destroyTorqueActuator(airBrakeAttachment, airBrakeTorque)
-    airBrakeAttachment, airBrakeTorque, airBrakeCar = nil, nil, nil
-    updateButtons()
-end
-
-local function stopStunt(cancelThread)
-    isStuntOn = false
-    if cancelThread then safeCancel(stuntCoroutine) end
-    destroyTorqueActuator(stuntAttachment, stuntTorque)
-    stuntAttachment, stuntTorque = nil, nil
-    stuntCar, stuntCoroutine, stuntMode = nil, nil, nil
-    armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
-    updateButtons()
-end
-
-local function startAirStunt(name, axisName, direction)
-    if isStuntOn then
-        warn("[HydraulicsUI] Сначала дождись завершения текущего трюка.")
-        return
-    end
-
-    local car = getVehicle()
-    if not car then
-        warn("[HydraulicsUI] Для трюка нужно сидеть за рулём.")
-        return
-    end
-
-    local chassis = getChassis(car)
-    if not chassis then
-        warn("[HydraulicsUI] Не удалось определить основной корпус машины.")
-        return
-    end
-
-    local airborne = isVehicleAirborne(car)
-    if not airborne then
-        warn("[HydraulicsUI] Трюк включается только в воздухе: сначала нужен настоящий отрыв всех 4 колёс.")
-        return
-    end
-
-    local velocity = chassis.AssemblyLinearVelocity
-    if velocity.Magnitude < STUNT.MIN_AIR_SPEED then
-        warn("[HydraulicsUI] Недостаточная скорость для вращения. Нужен запас движения.")
-        return
-    end
-
-    if isAirBrakeOn then stopAirBrake() end
-    if isHydraOn then stopHydra() end
-    if isSwayOn then stopSway() end
-    if isLeanOn then stopLean() end
-    if isDriftOn then stopDrift() end
-    if isDrift2On then stopDrift2() end
-    if isWaveHopOn then stopWaveHop() end
-
-    local axisMap = {
-        pitch = Vector3.new(1, 0, 0), -- nose-over-tail / tail-over-nose
-        yaw = Vector3.new(0, 1, 0),   -- spin around vertical body axis
-        roll = Vector3.new(0, 0, 1),  -- barrel roll around longitudinal body axis
-    }
-    local axisLocal = axisMap[axisName]
-    if not axisLocal then
-        warn("[HydraulicsUI] Неизвестная ось трюка.")
-        return
-    end
-    axisLocal *= (direction >= 0 and 1 or -1)
-
-    local inertia = getApproxInertia(chassis)
-    local axisInertia = math.max(
-        math.abs(axisLocal.X) * inertia.X
-            + math.abs(axisLocal.Y) * inertia.Y
-            + math.abs(axisLocal.Z) * inertia.Z,
-        1
-    )
-
-    armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
-    stuntCar = car
-    stuntMode = name
-    isStuntOn = true
-    stuntAttachment, stuntTorque = createTorqueActuator(chassis, "Tune_Stunt_Torque")
-    updateButtons()
-
-    local startTime = os.clock()
-    local lastTime = startTime
-    local travelledAngle = 0
-    local settleTime = 0
-    local totalAngle = math.pi * 2
-
-    stuntCoroutine = task.spawn(function()
-        while isStuntOn and os.clock() - startTime < STUNT.MAX_DURATION do
-            if getVehicle() ~= stuntCar or not chassis.Parent then break end
-
-            -- Abort powered rotation immediately when any wheel reconnects with the ground.
-            if not isVehicleAirborne(stuntCar) and os.clock() - startTime > 0.12 then
-                break
-            end
-
-            local now = os.clock()
-            local dt = math.clamp(now - lastTime, 0, 0.05)
-            lastTime = now
-
-            local localAngularVelocity = chassis.CFrame:VectorToObjectSpace(
-                chassis.AssemblyAngularVelocity
-            )
-            local currentRate = localAngularVelocity:Dot(axisLocal)
-            local remaining = math.max(totalAngle - travelledAngle, 0)
-            local targetRate = 0
-
-            if remaining > 0.015 then
-                -- Braking-distance profile: the controller slows before reaching one full turn.
-                targetRate = math.min(
-                    STUNT.MAX_ANGULAR_RATE,
-                    math.sqrt(2 * STUNT.MAX_ANGULAR_ACCEL * remaining)
-                )
-            end
-
-            local angularAcceleration = math.clamp(
-                (targetRate - currentRate) * STUNT.RESPONSE,
-                -STUNT.MAX_ANGULAR_ACCEL,
-                STUNT.MAX_ANGULAR_ACCEL
-            )
-
-            local worldAxis = chassis.CFrame:VectorToWorldSpace(axisLocal)
-            if stuntTorque and stuntTorque.Parent then
-                stuntTorque.Torque = worldAxis * (axisInertia * angularAcceleration)
-            else
-                break
-            end
-
-            if remaining > 0.015 then
-                travelledAngle += math.max(currentRate, 0) * dt
-            elseif math.abs(currentRate) < 0.18 then
-                settleTime += dt
-                if settleTime >= 0.16 then break end
-            else
-                settleTime = 0
-            end
-
-            task.wait()
-        end
-
-        if stuntCoroutine == coroutine.running() then
-            stopStunt(false)
-        else
-            destroyTorqueActuator(stuntAttachment, stuntTorque)
-            stuntAttachment, stuntTorque = nil, nil
-            stuntCar, stuntCoroutine, stuntMode = nil, nil, nil
-            isStuntOn = false
-            updateButtons()
-        end
-    end)
-end
-
-local function requestAirStunt(name, axisName, direction)
-    if isStuntOn then
-        warn("[HydraulicsUI] Сначала дождись завершения текущего трюка.")
-        return
-    end
-
-    if armedStuntMode == name then
-        armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
-        updateButtons()
-        return
-    end
-
-    local car = getVehicle()
-    if not car then
-        warn("[HydraulicsUI] Для трюка нужно сидеть за рулём.")
-        return
-    end
-
-    local chassis = getChassis(car)
-    if not chassis then
-        warn("[HydraulicsUI] Не удалось определить корпус машины.")
-        return
-    end
-
-    local velocity = chassis.AssemblyLinearVelocity
-    if isVehicleAirborne(car) and velocity.Magnitude >= STUNT.MIN_AIR_SPEED then
-        startAirStunt(name, axisName, direction)
-        return
-    end
-
-    armedStuntCar = car
-    armedStuntMode = name
-    armedStuntAxis = axisName
-    armedStuntDirection = direction
-    updateButtons()
-    warn("[HydraulicsUI] Трюк выбран. Он запустится автоматически, когда все 4 колеса оторвутся от земли.")
-end
-
-local function toggleAirBrake()
-    if isAirBrakeOn then
-        stopAirBrake()
-        return
-    end
-
-    local car = getVehicle()
-    if not car then
-        warn("[HydraulicsUI] Для AIR BRAKE нужно сидеть за рулём.")
-        return
-    end
-    local chassis = getChassis(car)
-    if not chassis then
-        warn("[HydraulicsUI] Не удалось определить корпус машины.")
-        return
-    end
-    if isStuntOn then stopStunt(true) end
-
-    airBrakeCar = car
-    airBrakeAttachment, airBrakeTorque = createTorqueActuator(chassis, "Tune_AirBrake")
-    isAirBrakeOn = true
-    updateButtons()
-end
-
-local function updateAirBrake()
-    if not isAirBrakeOn or not airBrakeCar or not airBrakeTorque then return end
-    if getVehicle() ~= airBrakeCar then
-        stopAirBrake()
-        return
-    end
-
-    local chassis = getChassis(airBrakeCar)
-    if not chassis or not chassis.Parent or not isVehicleAirborne(airBrakeCar) then
-        if airBrakeTorque.Parent then airBrakeTorque.Torque = Vector3.zero end
-        return
-    end
-
-    local inertia = getApproxInertia(chassis)
-    local localAngularVelocity = chassis.CFrame:VectorToObjectSpace(
-        chassis.AssemblyAngularVelocity
-    )
-    local gain = STUNT.AIR_BRAKE_GAIN
-    local maxAccel = STUNT.AIR_BRAKE_MAX_ACCEL
-    local angularAcceleration = Vector3.new(
-        math.clamp(-localAngularVelocity.X * gain, -maxAccel, maxAccel),
-        math.clamp(-localAngularVelocity.Y * gain, -maxAccel, maxAccel),
-        math.clamp(-localAngularVelocity.Z * gain, -maxAccel, maxAccel)
-    )
-    local localTorque = Vector3.new(
-        inertia.X * angularAcceleration.X,
-        inertia.Y * angularAcceleration.Y,
-        inertia.Z * angularAcceleration.Z
-    )
-    airBrakeTorque.Torque = chassis.CFrame:VectorToWorldSpace(localTorque)
-end
-
--- 4.1 ПОДПРЫГИВАНИЯ • NATURAL HYDRAULIC HOP
-local function runNaturalHydraHop(chassis)
-    local mass = getSafeMass(chassis)
-
-    local attachment = Instance.new("Attachment")
-    attachment.Name = "Tune_Hydra_Attachment"
-    attachment.Parent = chassis
-    hydraAttachment = attachment
-
-    local preload = Instance.new("VectorForce")
-    preload.Name = "Tune_Hydra"
-    preload.Attachment0 = attachment
-    preload.RelativeTo = Enum.ActuatorRelativeTo.World
-    preload.ApplyAtCenterOfMass = true
-    preload.Force = Vector3.zero
-    preload.Parent = chassis
-    hydraForce = preload
-
-    local totalTime = HYDRA_HOP.RAMP_TIME + HYDRA_HOP.HOLD_TIME + HYDRA_HOP.RELEASE_TIME
-    local startTime = os.clock()
-
-    while isHydraOn and hydraCar and hydraForce == preload and preload.Parent do
-        if getVehicle() ~= hydraCar or not chassis.Parent then break end
-
-        local elapsed = os.clock() - startTime
-        if elapsed >= totalTime then break end
-
-        local envelope
-        if elapsed < HYDRA_HOP.RAMP_TIME then
-            envelope = smooth01(elapsed / HYDRA_HOP.RAMP_TIME)
-        elseif elapsed < HYDRA_HOP.RAMP_TIME + HYDRA_HOP.HOLD_TIME then
-            envelope = 1
-        else
-            local releaseElapsed = elapsed - HYDRA_HOP.RAMP_TIME - HYDRA_HOP.HOLD_TIME
-            envelope = 1 - smooth01(releaseElapsed / HYDRA_HOP.RELEASE_TIME)
-        end
-
-        -- Compensate gravity while pulsing, then add a controlled upward acceleration.
-        -- The smooth envelope avoids an abrupt velocity/CFrame snap.
-        local upwardAcceleration = Workspace.Gravity + HYDRA_HOP.LIFT_ACCEL
-        preload.Force = Vector3.new(0, mass * upwardAcceleration * envelope, 0)
-        task.wait()
-    end
-
-    if preload and preload.Parent then
-        preload.Force = Vector3.zero
-        preload:Destroy()
-    end
-    if attachment and attachment.Parent then attachment:Destroy() end
-    if hydraForce == preload then hydraForce = nil end
-    if hydraAttachment == attachment then hydraAttachment = nil end
-end
-
+-- 4.1 ПОДПРЫГИВАНИЯ
 local function toggleHydra()
     local car = getVehicle()
     if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
@@ -1002,48 +527,27 @@ local function toggleHydra()
     if isHydraOn and hydraCar ~= car then stopHydra() end
     if isHydraOn then stopHydra(); return end
 
-    isHydraOn = true
-    hydraCar = car
-    updateButtons()
+    isHydraOn = true; hydraCar = car; updateButtons()
 
     hydraCoroutine = task.spawn(function()
         while isHydraOn do
-            local activeCar = getVehicle()
-            if not activeCar or activeCar ~= hydraCar then break end
+            local v = getVehicle(); if not v or v ~= hydraCar then isHydraOn = false; break end
+            local ch = getChassis(v); if not ch then isHydraOn = false; break end
 
-            local currentChassis = getChassis(activeCar)
-            if not currentChassis then break end
-
-            local groundedWheels = getGroundedWheelCount(activeCar, HYDRA_HOP.GROUND_RAY_LENGTH)
-            local verticalSpeed = math.abs(currentChassis.AssemblyLinearVelocity.Y)
-
-            -- Only hop after the car has settled on at least two wheels.
-            if groundedWheels >= HYDRA_HOP.MIN_GROUNDED_WHEELS
-                and verticalSpeed <= HYDRA_HOP.SETTLE_SPEED
-                and not hydraForce then
-                runNaturalHydraHop(currentChassis)
-
-                local cooldownStarted = os.clock()
-                while isHydraOn and os.clock() - cooldownStarted < HYDRA_HOP.COOLDOWN do
-                    if getVehicle() ~= hydraCar then break end
-                    task.wait(0.04)
-                end
-            else
-                task.wait(0.04)
+            if math.abs(ch.AssemblyLinearVelocity.Y) < 2 then
+                local mass = getSafeMass(ch)
+                local bv = Instance.new("BodyVelocity")
+                bv.Name = "Tune_Hydra"
+                bv.Velocity = Vector3.new(0, 10.5, 0)
+                bv.MaxForce = Vector3.new(0, math.max(mass * 500, 150000), 0)
+                bv.Parent = ch
+                task.wait(0.05)
+                if bv and bv.Parent then bv:Destroy() end
             end
+            task.wait(0.4)
         end
-
-        if hydraForce then
-            pcall(function() hydraForce.Force = Vector3.zero; hydraForce:Destroy() end)
-        end
-        if hydraAttachment then
-            pcall(function() hydraAttachment:Destroy() end)
-        end
-        hydraForce, hydraAttachment = nil, nil
-        isHydraOn = false
-        hydraCar = nil
-        hydraCoroutine = nil
-        updateButtons()
+        if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
+        isHydraOn = false; hydraCar = nil; updateButtons()
     end)
 end
 
@@ -1383,8 +887,6 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function()
         if isDriftOn then stopDrift() end
         if isDrift2On then stopDrift2() end
         if isWaveHopOn then stopWaveHop() end
-        if isStuntOn then stopStunt(true) end
-        if isAirBrakeOn then stopAirBrake() end
         restoreSuspensionState()
         currentCar = v
         local hasCustomTuning = math.abs(selectedStiffnessScale - 1) > 0.001
@@ -1396,21 +898,6 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function()
             end
         end
     end
-    if armedStuntMode then
-        if not v or v ~= armedStuntCar then
-            armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
-            updateButtons()
-        else
-            local armedChassis = getChassis(v)
-            if armedChassis and isVehicleAirborne(v)
-                and armedChassis.AssemblyLinearVelocity.Magnitude >= STUNT.MIN_AIR_SPEED then
-                local mode, axis, direction = armedStuntMode, armedStuntAxis, armedStuntDirection
-                armedStuntCar, armedStuntMode, armedStuntAxis, armedStuntDirection = nil, nil, nil, nil
-                startAirStunt(mode, axis, direction)
-            end
-        end
-    end
-    if isAirBrakeOn then updateAirBrake() end
 end)
 
 -- ==========================================
@@ -1442,26 +929,18 @@ MainFrame.ClipsDescendants = true
 MainFrame.Parent = ScreenGui
 Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 8)
 
-local StuntFrame
-
 local function syncMenuPosition()
     MainFrame.Position = UDim2.new(
         ToggleBtn.Position.X.Scale, ToggleBtn.Position.X.Offset + 42,
         ToggleBtn.Position.Y.Scale, ToggleBtn.Position.Y.Offset
     )
-    if StuntFrame then
-        StuntFrame.Position = UDim2.new(
-            ToggleBtn.Position.X.Scale, ToggleBtn.Position.X.Offset + 230,
-            ToggleBtn.Position.Y.Scale, ToggleBtn.Position.Y.Offset
-        )
-    end
 end
 syncMenuPosition()
 
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 20)
 Title.BackgroundTransparency = 1
-Title.Text = "ГИДРАВЛИКА • LIFT HOP v3.2"
+Title.Text = "ГИДРАВЛИКА • SUSPENSION LAB v1"
 Title.TextColor3 = Color3.fromRGB(150, 150, 150)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 10
@@ -1498,9 +977,6 @@ btnLean   = createBtn("↘️ ФИКС. НАКЛОН • ВЫКЛ",  95, toggleL
 btnDrift  = createBtn("🏁 DRIFT MODE • ВЫКЛ",    130, toggleDrift)
 btnDrift2 = createBtn("🔥 DRIFT 2 • X4 • ВЫКЛ",  165, toggleDrift2)
 btnWaveHop = createBtn("↗ ЗАД → ПЕРЕД • ВЫКЛ",   200, toggleWaveHop)
-btnStuntOpen = createBtn("🤸 STUNT LAB", 445, function()
-    if toggleStuntPanel then toggleStuntPanel() end
-end)
 updateButtons()
 
 -- Live angle slider for FIX LEAN: 0..45 degrees.
@@ -1813,131 +1289,10 @@ createPresetButton("SOFT", 8, function() applySuspensionPreset(0.60, 0.65) end)
 createPresetButton("STOCK", 65, function() applySuspensionPreset(1.00, 1.00) end)
 createPresetButton("SPORT", 122, function() applySuspensionPreset(1.45, 1.25) end)
 
--- ==========================================
--- STUNT LAB POP-OUT PANEL
--- ==========================================
-StuntFrame = Instance.new("Frame")
-StuntFrame.Name = "StuntLabPanel"
-StuntFrame.Size = UDim2.new(0, 0, 0, 0)
-StuntFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-StuntFrame.BorderSizePixel = 0
-StuntFrame.ClipsDescendants = true
-StuntFrame.Visible = false
-StuntFrame.Parent = ScreenGui
-Instance.new("UICorner", StuntFrame).CornerRadius = UDim.new(0, 8)
-
-local StuntTitle = Instance.new("TextLabel")
-StuntTitle.Size = UDim2.new(1, -28, 0, 24)
-StuntTitle.Position = UDim2.new(0, 8, 0, 3)
-StuntTitle.BackgroundTransparency = 1
-StuntTitle.Text = "STUNT LAB • AIR PHYSICS / ARMED"
-StuntTitle.TextColor3 = Color3.fromRGB(255, 185, 90)
-StuntTitle.Font = Enum.Font.GothamBold
-StuntTitle.TextSize = 10
-StuntTitle.TextXAlignment = Enum.TextXAlignment.Left
-StuntTitle.Parent = StuntFrame
-
-local StuntClose = Instance.new("TextButton")
-StuntClose.Size = UDim2.new(0, 22, 0, 22)
-StuntClose.Position = UDim2.new(1, -25, 0, 4)
-StuntClose.BackgroundColor3 = Color3.fromRGB(55, 45, 35)
-StuntClose.Text = "×"
-StuntClose.TextColor3 = Color3.fromRGB(255, 235, 210)
-StuntClose.Font = Enum.Font.GothamBold
-StuntClose.TextSize = 16
-StuntClose.BorderSizePixel = 0
-StuntClose.Parent = StuntFrame
-Instance.new("UICorner", StuntClose).CornerRadius = UDim.new(0, 5)
-
-local function createStuntButton(text, yPos, callback)
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.new(1, -16, 0, 27)
-    button.Position = UDim2.new(0, 8, 0, yPos)
-    button.BackgroundColor3 = Color3.fromRGB(45, 37, 25)
-    button.Text = text
-    button.TextColor3 = Color3.fromRGB(235, 225, 210)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 9
-    button.BorderSizePixel = 0
-    button.Parent = StuntFrame
-    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
-    button.MouseButton1Click:Connect(function()
-        callback()
-        updateButtons()
-    end)
-    return button
-end
-
-btnBackflip = createStuntButton("↶ BACKFLIP • ВЫКЛ", 32, function()
-    requestAirStunt("BACKFLIP", "pitch", 1)
-end)
-btnFrontflip = createStuntButton("↷ FRONTFLIP • ВЫКЛ", 63, function()
-    requestAirStunt("FRONTFLIP", "pitch", -1)
-end)
-btnBarrelLeft = createStuntButton("⟲ БОЧКА L • ВЫКЛ", 94, function()
-    requestAirStunt("BARREL LEFT", "roll", 1)
-end)
-btnBarrelRight = createStuntButton("⟳ БОЧКА R • ВЫКЛ", 125, function()
-    requestAirStunt("BARREL RIGHT", "roll", -1)
-end)
-btnYaw360 = createStuntButton("↻ 360° YAW • ВЫКЛ", 156, function()
-    requestAirStunt("360 YAW", "yaw", 1)
-end)
-btnAirBrake = createStuntButton("🛬 AIR BRAKE • ВЫКЛ", 187, toggleAirBrake)
-
-local StuntHint = Instance.new("TextLabel")
-StuntHint.Size = UDim2.new(1, -16, 0, 35)
-StuntHint.Position = UDim2.new(0, 8, 0, 218)
-StuntHint.BackgroundTransparency = 1
-StuntHint.Text = "SELECT A TRICK BEFORE TAKEOFF\nIt starts when all 4 wheels leave the ground"
-StuntHint.TextColor3 = Color3.fromRGB(155, 155, 155)
-StuntHint.Font = Enum.Font.Gotham
-StuntHint.TextSize = 8
-StuntHint.TextWrapped = true
-StuntHint.Parent = StuntFrame
-updateButtons()
-
-toggleStuntPanel = function()
-    isStuntPanelOpen = not isStuntPanelOpen
-    if isStuntPanelOpen then
-        syncMenuPosition()
-        StuntFrame.Visible = true
-        TweenService:Create(
-            StuntFrame,
-            TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-            {Size = UDim2.new(0, 196, 0, 260)}
-        ):Play()
-        if btnStuntOpen then
-            btnStuntOpen.Text = "🤸 STUNT LAB • OPEN"
-            btnStuntOpen.BackgroundColor3 = Color3.fromRGB(80, 55, 25)
-        end
-    else
-        TweenService:Create(
-            StuntFrame,
-            TweenInfo.new(0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-            {Size = UDim2.new(0, 0, 0, 0)}
-        ):Play()
-        task.delay(0.2, function()
-            if StuntFrame and not isStuntPanelOpen then StuntFrame.Visible = false end
-        end)
-        if btnStuntOpen then
-            btnStuntOpen.Text = "🤸 STUNT LAB"
-            btnStuntOpen.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-        end
-    end
-end
-
-StuntClose.MouseButton1Click:Connect(function()
-    if isStuntPanelOpen then toggleStuntPanel() end
-end)
-
 local isMenuOpen = false
 local function toggleMenu()
-    if isMenuOpen and isStuntPanelOpen and toggleStuntPanel then
-        toggleStuntPanel()
-    end
     isMenuOpen = not isMenuOpen
-    local targetSize = isMenuOpen and UDim2.new(0, 180, 0, 480) or UDim2.new(0, 0, 0, 0)
+    local targetSize = isMenuOpen and UDim2.new(0, 180, 0, 446) or UDim2.new(0, 0, 0, 0)
     TweenService:Create(MainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = targetSize}):Play()
     TweenService:Create(ToggleBtn, TweenInfo.new(0.2), {Rotation = isMenuOpen and 90 or 0}):Play()
 end
@@ -1988,8 +1343,6 @@ local function shutdown(removeGui)
     stopDrift()
     stopDrift2()
     stopWaveHop()
-    stopStunt(true)
-    stopAirBrake()
     restoreSuspensionState()
 
     if heartbeatConnection then
