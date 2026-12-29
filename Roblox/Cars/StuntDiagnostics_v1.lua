@@ -39,6 +39,12 @@ local function relativePosition(root, part)
     return vector(localCF.Position) .. " " .. degreesFromCFrame(localCF)
 end
 
+local function partMass(part)
+    local ok, mass = pcall(function() return part:GetMass() end)
+    if ok then return number(mass, 3) end
+    return "n/a"
+end
+
 local function getVehicle()
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -165,20 +171,20 @@ else
                 add("  MinLength/MaxLength: " ..
                     number(safeRead(spring, "MinLength"), 4) .. "/" ..
                     number(safeRead(spring, "MaxLength"), 4))
-                local a0 = safeRead(spring, "Attachment0")
-                local a1 = safeRead(spring, "Attachment1")
-                for index, attachment in ipairs({a0, a1}) do
+                local function describeSpringAttachment(index, attachment)
                     if attachment then
                         local parentPart = attachment.Parent
-                        add("  Attachment" .. tostring(index - 1) .. ": " ..
+                        add("  Attachment" .. tostring(index) .. ": " ..
                             attachment:GetFullName() .. " local=" ..
                             vector(safeRead(attachment, "Position")) ..
                             " world=" .. vector(safeRead(attachment, "WorldPosition")) ..
                             " parent=" .. tostring(parentPart and parentPart:GetFullName()))
                     else
-                        add("  Attachment" .. tostring(index - 1) .. ": nil")
+                        add("  Attachment" .. tostring(index) .. ": nil")
                     end
                 end
+                describeSpringAttachment(0, a0)
+                describeSpringAttachment(1, a1)
             else
                 add("  SpringConstraint named Spring: MISSING")
             end
@@ -276,7 +282,7 @@ else
         add(string.format("[%d] %s [%s] | size=%s | local=%s | mass=%s | anchored=%s | collide=%s",
             index, part:GetFullName(), part.ClassName,
             vector(part.Size), relativePosition(root, part),
-            number(safeRead(part, "GetMass") and part:GetMass() or nil, 3),
+            partMass(part),
             tostring(part.Anchored), tostring(part.CanCollide)))
     end
     add("")
