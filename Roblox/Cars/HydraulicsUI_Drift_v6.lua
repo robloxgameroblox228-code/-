@@ -15,7 +15,7 @@ local Workspace = game:GetService("Workspace")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.3-NATURAL-HOP"
+local HYDRAULICS_BUILD = "SL-2026.12.29.3.1-NATURAL-PRELOAD"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1397,7 +1397,7 @@ syncMenuPosition()
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 20)
 Title.BackgroundTransparency = 1
-Title.Text = "ГИДРАВЛИКА • NATURAL HOP v3"
+Title.Text = "ГИДРАВЛИКА • NATURAL HOP v3.1"
 Title.TextColor3 = Color3.fromRGB(150, 150, 150)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 10
