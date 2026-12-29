@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP"
+local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HSHOW1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1328,6 +1328,293 @@ ToggleBtn.MouseButton1Click:Connect(function()
     toggleMenu()
 end)
 
+
+-- ==========================================
+-- HYDRAULIC SHOW: isolated parked-car suspension choreography
+-- Uses only the existing four SpringConstraints. Legacy modes are untouched.
+-- ==========================================
+local showActive = false
+local showGeneration = 0
+local showCar = nil
+local showCoroutine = nil
+local showConnections = {}
+
+local showButton = Instance.new("TextButton")
+showButton.Name = "HydraulicShowButton"
+showButton.Size = UDim2.new(0, 46, 0, 35)
+showButton.Position = UDim2.new(0, 20, 0.5, 43)
+showButton.BackgroundColor3 = Color3.fromRGB(21, 33, 38)
+showButton.Text = "SHOW"
+showButton.TextColor3 = Color3.fromRGB(85, 235, 230)
+showButton.Font = Enum.Font.GothamBold
+showButton.TextSize = 10
+showButton.BorderSizePixel = 0
+showButton.ZIndex = 25
+showButton.Parent = ScreenGui
+Instance.new("UICorner", showButton).CornerRadius = UDim.new(0, 8)
+local showButtonStroke = Instance.new("UIStroke")
+showButtonStroke.Color = Color3.fromRGB(0, 205, 215)
+showButtonStroke.Transparency = 0.2
+showButtonStroke.Thickness = 1
+showButtonStroke.Parent = showButton
+
+local showPanel = Instance.new("Frame")
+showPanel.Name = "HydraulicShowPanel"
+showPanel.Size = UDim2.new(0, 218, 0, 136)
+showPanel.Position = UDim2.new(0, 250, 0.5, -68)
+showPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
+showPanel.BorderSizePixel = 0
+showPanel.Visible = false
+showPanel.ZIndex = 25
+showPanel.Parent = ScreenGui
+Instance.new("UICorner", showPanel).CornerRadius = UDim.new(0, 10)
+local showPanelStroke = Instance.new("UIStroke")
+showPanelStroke.Color = Color3.fromRGB(0, 205, 215)
+showPanelStroke.Transparency = 0.22
+showPanelStroke.Thickness = 1
+showPanelStroke.Parent = showPanel
+
+local showTitle = Instance.new("TextLabel")
+showTitle.Size = UDim2.new(1, -38, 0, 22)
+showTitle.Position = UDim2.new(0, 10, 0, 8)
+showTitle.BackgroundTransparency = 1
+showTitle.Text = "HYDRAULIC SHOW"
+showTitle.TextColor3 = Color3.fromRGB(100, 245, 235)
+showTitle.Font = Enum.Font.GothamBold
+showTitle.TextSize = 12
+showTitle.TextXAlignment = Enum.TextXAlignment.Left
+showTitle.ZIndex = 26
+showTitle.Parent = showPanel
+
+local showClose = Instance.new("TextButton")
+showClose.Size = UDim2.new(0, 22, 0, 22)
+showClose.Position = UDim2.new(1, -30, 0, 7)
+showClose.BackgroundColor3 = Color3.fromRGB(40, 48, 52)
+showClose.Text = "×"
+showClose.TextColor3 = Color3.fromRGB(225, 235, 235)
+showClose.Font = Enum.Font.GothamBold
+showClose.TextSize = 15
+showClose.BorderSizePixel = 0
+showClose.ZIndex = 27
+showClose.Parent = showPanel
+Instance.new("UICorner", showClose).CornerRadius = UDim.new(0, 5)
+
+local showSubtitle = Instance.new("TextLabel")
+showSubtitle.Size = UDim2.new(1, -20, 0, 26)
+showSubtitle.Position = UDim2.new(0, 10, 0, 34)
+showSubtitle.BackgroundTransparency = 1
+showSubtitle.Text = "СЕРИЯ ГИДРАВЛИЧЕСКИХ ПОЗ"
+showSubtitle.TextColor3 = Color3.fromRGB(165, 185, 190)
+showSubtitle.Font = Enum.Font.GothamBold
+showSubtitle.TextSize = 9
+showSubtitle.TextXAlignment = Enum.TextXAlignment.Left
+showSubtitle.ZIndex = 26
+showSubtitle.Parent = showPanel
+
+local showStage = Instance.new("TextLabel")
+showStage.Size = UDim2.new(1, -20, 0, 24)
+showStage.Position = UDim2.new(0, 10, 0, 60)
+showStage.BackgroundTransparency = 1
+showStage.Text = "ГОТОВ • ОСТАНОВИ МАШИНУ"
+showStage.TextColor3 = Color3.fromRGB(235, 240, 240)
+showStage.Font = Enum.Font.GothamBold
+showStage.TextSize = 10
+showStage.TextXAlignment = Enum.TextXAlignment.Left
+showStage.ZIndex = 26
+showStage.Parent = showPanel
+
+local showProgressBack = Instance.new("Frame")
+showProgressBack.Size = UDim2.new(1, -20, 0, 7)
+showProgressBack.Position = UDim2.new(0, 10, 0, 88)
+showProgressBack.BackgroundColor3 = Color3.fromRGB(43, 53, 57)
+showProgressBack.BorderSizePixel = 0
+showProgressBack.ZIndex = 26
+showProgressBack.Parent = showPanel
+Instance.new("UICorner", showProgressBack).CornerRadius = UDim.new(1, 0)
+
+local showProgressFill = Instance.new("Frame")
+showProgressFill.Size = UDim2.new(0, 0, 1, 0)
+showProgressFill.BackgroundColor3 = Color3.fromRGB(0, 210, 205)
+showProgressFill.BorderSizePixel = 0
+showProgressFill.ZIndex = 27
+showProgressFill.Parent = showProgressBack
+Instance.new("UICorner", showProgressFill).CornerRadius = UDim.new(1, 0)
+
+local showHint = Instance.new("TextLabel")
+showHint.Size = UDim2.new(1, -20, 0, 21)
+showHint.Position = UDim2.new(0, 10, 0, 103)
+showHint.BackgroundTransparency = 1
+showHint.Text = "ТОЛЬКО НА МЕСТЕ • НЕ В ДВИЖЕНИИ"
+showHint.TextColor3 = Color3.fromRGB(125, 145, 150)
+showHint.Font = Enum.Font.Gotham
+showHint.TextSize = 8
+showHint.TextXAlignment = Enum.TextXAlignment.Left
+showHint.ZIndex = 26
+showHint.Parent = showPanel
+
+local function setShowProgress(index, count, label)
+    showStage.Text = label
+    showProgressFill.Size = UDim2.new(math.clamp(index / count, 0, 1), 0, 1, 0)
+end
+
+local function stopHydraulicShow(message)
+    if not showActive then return end
+    showActive = false
+    showGeneration += 1
+    local car = showCar
+    if car and suspensionCar == car then
+        for spring in pairs(suspensionPulses) do
+            suspensionPulses[spring] = 0
+        end
+        applySuspensionSettings()
+    end
+    showCar = nil
+    showCoroutine = nil
+    showButton.Text = "SHOW"
+    showButton.BackgroundColor3 = Color3.fromRGB(21, 33, 38)
+    showStage.Text = message or "ОСТАНОВЛЕНО"
+    showProgressFill.Size = UDim2.new(0, 0, 1, 0)
+end
+
+local function startHydraulicShow()
+    local car = getVehicle()
+    if not car then
+        showPanel.Visible = true
+        showStage.Text = "СНАЧАЛА СЯДЬ ЗА РУЛЬ"
+        return
+    end
+
+    local chassis = getChassis(car)
+    if not chassis then
+        showPanel.Visible = true
+        showStage.Text = "НЕ НАЙДЕН КОРПУС МАШИНЫ"
+        return
+    end
+
+    if chassis.AssemblyLinearVelocity.Magnitude > 1.5 then
+        showPanel.Visible = true
+        showStage.Text = "ОСТАНОВИ МАШИНУ ПЕРЕД ШОУ"
+        return
+    end
+
+    if isHydraOn or isSwayOn or isLeanOn or isDriftOn or isDrift2On or isWaveHopOn then
+        showPanel.Visible = true
+        showStage.Text = "СНАЧАЛА ВЫКЛЮЧИ ДРУГИЕ РЕЖИМЫ"
+        return
+    end
+
+    if not prepareSuspensionState(car) then
+        showPanel.Visible = true
+        showStage.Text = "НЕ НАЙДЕНЫ 4 ПРУЖИНЫ"
+        return
+    end
+
+    local wheels = car:FindFirstChild("Wheels")
+    if not wheels then return end
+    local springByWheel = {}
+    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
+        local wheel = wheels:FindFirstChild(wheelName)
+        local spring = wheel and wheel:FindFirstChild("Spring")
+        if not spring or not spring:IsA("SpringConstraint") then
+            showStage.Text = "НЕ НАЙДЕНА ПРУЖИНА " .. wheelName
+            return
+        end
+        springByWheel[wheelName] = spring
+    end
+
+    showPanel.Visible = true
+    showActive = true
+    showCar = car
+    showGeneration += 1
+    local myGeneration = showGeneration
+    showButton.Text = "STOP"
+    showButton.BackgroundColor3 = Color3.fromRGB(106, 40, 45)
+    showProgressFill.Size = UDim2.new(0, 0, 1, 0)
+
+    local zeroPose = {FL = 0, FR = 0, RL = 0, RR = 0}
+    local choreography = {
+        {name = "LOW STANCE", pose = {FL = -0.14, FR = -0.14, RL = -0.14, RR = -0.14}},
+        {name = "NOSE RAISE", pose = {FL = 0.20, FR = 0.20, RL = -0.10, RR = -0.10}},
+        {name = "REAR RAISE", pose = {FL = -0.10, FR = -0.10, RL = 0.20, RR = 0.20}},
+        {name = "LEFT SIDE", pose = {FL = 0.18, FR = -0.10, RL = 0.18, RR = -0.10}},
+        {name = "RIGHT SIDE", pose = {FL = -0.10, FR = 0.18, RL = -0.10, RR = 0.18}},
+        {name = "CROSS DIAGONAL", pose = {FL = 0.17, FR = -0.12, RL = -0.12, RR = 0.17}},
+        {name = "FULL LIFT", pose = {FL = 0.16, FR = 0.16, RL = 0.16, RR = 0.16}},
+    }
+
+    local function transitionPose(fromPose, toPose, duration, generation)
+        local startedAt = os.clock()
+        while true do
+            if generation ~= showGeneration or not showActive then return false end
+            if getVehicle() ~= car or suspensionCar ~= car then return false end
+            local alpha = math.clamp((os.clock() - startedAt) / duration, 0, 1)
+            local eased = alpha * alpha * (3 - 2 * alpha)
+            for wheelName, spring in pairs(springByWheel) do
+                local fromValue = fromPose[wheelName] or 0
+                local toValue = toPose[wheelName] or 0
+                suspensionPulses[spring] = fromValue + (toValue - fromValue) * eased
+            end
+            applySuspensionSettings()
+            if alpha >= 1 then break end
+            task.wait()
+        end
+        return true
+    end
+
+    showCoroutine = task.spawn(function()
+        local currentPose = zeroPose
+        for index, step in ipairs(choreography) do
+            if myGeneration ~= showGeneration or not showActive then return end
+            if getVehicle() ~= car or suspensionCar ~= car then
+                stopHydraulicShow("МАШИНА СМЕНИЛАСЬ")
+                return
+            end
+            setShowProgress(index - 1, #choreography, step.name)
+            if not transitionPose(currentPose, step.pose, 0.48, myGeneration) then
+                if myGeneration == showGeneration then
+                    stopHydraulicShow("ШОУ ПРЕРВАНО")
+                end
+                return
+            end
+            currentPose = step.pose
+            task.wait(0.16)
+        end
+
+        setShowProgress(#choreography, #choreography, "SIGNATURE FINISH")
+        if not transitionPose(currentPose, zeroPose, 0.42, myGeneration) then
+            if myGeneration == showGeneration then
+                stopHydraulicShow("ШОУ ПРЕРВАНО")
+            end
+            return
+        end
+
+        if myGeneration == showGeneration then
+            for _, spring in pairs(springByWheel) do
+                suspensionPulses[spring] = 0
+            end
+            applySuspensionSettings()
+            showActive = false
+            showCar = nil
+            showCoroutine = nil
+            showButton.Text = "SHOW"
+            showButton.BackgroundColor3 = Color3.fromRGB(21, 33, 38)
+            showStage.Text = "ГОТОВО • ЕЩЁ РАЗ?"
+            showProgressFill.Size = UDim2.new(1, 0, 1, 0)
+        end
+    end)
+end
+
+showConnections[#showConnections + 1] = showButton.MouseButton1Click:Connect(function()
+    if showActive then
+        stopHydraulicShow("ОСТАНОВЛЕНО")
+    else
+        startHydraulicShow()
+    end
+end)
+showConnections[#showConnections + 1] = showClose.MouseButton1Click:Connect(function()
+    showPanel.Visible = false
+end)
+
 -- ==========================================
 -- 7. ЗАВЕРШЕНИЕ И ОЧИСТКА
 -- ==========================================
@@ -1336,6 +1623,12 @@ local shuttingDown = false
 local function shutdown(removeGui)
     if shuttingDown then return end
     shuttingDown = true
+
+    if showActive then stopHydraulicShow("СКРИПТ ОСТАНОВЛЕН") end
+    for _, connection in ipairs(showConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(showConnections)
 
     stopHydra()
     stopSway()
