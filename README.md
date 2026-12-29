@@ -5,7 +5,7 @@ Client-side Roblox Lua toolset intended for private HvH/PvP servers where client
 ## Loadstring
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-code/-/main/void.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-code/-/main/void.lua?v=63efb296"))()
 ```
 
 ## Controls
@@ -14,6 +14,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxgameroblox228-c
 - `E` — SpinBot
 - `R` — Auto Shoot
 - `T` — SpeedHack toggle
+- `WALKSPEED` slider — choose 16–300 in the menu (place it below the SpeedHack toggle)
 - `RightShift` — show/hide menu
 - Drag the menu by its header.
 
