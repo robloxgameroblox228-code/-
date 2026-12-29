@@ -1,7 +1,7 @@
 --[[
     VOID HvH | Roblox executor client
     Intended only for private HvH servers where client-side PvP tools are permitted.
-    Keys: Q = Aim Lock, E = Spin, R = Auto Shoot, T = Speed, RightShift = Menu
+    Keys: Q = Aim Lock, E = Spin, R = Auto Shoot, T = Speed, N = Noclip, RightShift = Menu
 ]]
 
 local Players = game:GetService("Players")
@@ -13,8 +13,8 @@ local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
-local Config = { AimLock = false, AutoShoot = false, SpinBot = false, SpeedHack = false, TeamCheck = true, WallCheck = true, AimSmooth = 0.32, AimFOV = 240, SpinSpeed = 1800, MoveSpeed = 120, FireDelay = 0.12 }
-local State = { Target = nil, LastShot = 0, SpinAngle = 0, OldAutoRotate = nil, OldWalkSpeed = nil }
+local Config = { AimLock = false, AutoShoot = false, SpinBot = false, SpeedHack = false, NoClip = false, TeamCheck = true, WallCheck = true, AimSmooth = 0.32, AimFOV = 240, SpinSpeed = 1800, MoveSpeed = 120, FireDelay = 0.12 }
+local State = { Target = nil, LastShot = 0, SpinAngle = 0, OldAutoRotate = nil, OldWalkSpeed = nil, OriginalCollisions = {} }
 
 local function getCharacter(player)
     local character = player and player.Character
@@ -79,8 +79,8 @@ if not ok then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
 local Panel = Instance.new("Frame")
 Panel.Name = "Main"
-Panel.Size = UDim2.fromOffset(292, 508)
-Panel.Position = UDim2.new(0, 28, 0.5, -254)
+Panel.Size = UDim2.fromOffset(292, 548)
+Panel.Position = UDim2.new(0, 28, 0.5, -274)
 Panel.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
 Panel.BorderSizePixel = 0
 Panel.Parent = ScreenGui
@@ -219,7 +219,7 @@ local function makeSlider(label, y, minValue, maxValue, getter, setter)
     return refresh
 end
 
-local setSpin, setSpeed
+local setSpin, setSpeed, setNoClip
 local refreshers = {}
 refreshers[#refreshers + 1] = toggleButton("AIM LOCK      [Q]", 82, function() return Config.AimLock end, function(v) Config.AimLock = v end)
 refreshers[#refreshers + 1] = toggleButton("AUTO SHOOT    [R]", 122, function() return Config.AutoShoot end, function(v) Config.AutoShoot = v end)
@@ -227,22 +227,28 @@ refreshers[#refreshers + 1] = toggleButton("SPINBOT       [E]", 162, function() 
 refreshers[#refreshers + 1] = toggleButton("TEAM CHECK", 202, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("WALL CHECK", 242, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
 refreshers[#refreshers + 1] = toggleButton("SPEEDHACK     [T]", 282, function() return Config.SpeedHack end, function(v) setSpeed(v) end)
-refreshers[#refreshers + 1] = makeSlider("WALKSPEED", 326, 16, 300, function() return Config.MoveSpeed end, function(v) Config.MoveSpeed = v; if Config.SpeedHack then local _, h = getCharacter(LocalPlayer); if h then h.WalkSpeed = v end end end)
-refreshers[#refreshers + 1] = makeSlider("AIM FOV", 372, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
-refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 418, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
+refreshers[#refreshers + 1] = toggleButton("NOCLIP        [N]", 322, function() return Config.NoClip end, function(v) setNoClip(v) end)
+refreshers[#refreshers + 1] = makeSlider("WALKSPEED", 366, 16, 300, function() return Config.MoveSpeed end, function(v) Config.MoveSpeed = v; if Config.SpeedHack then local _, h = getCharacter(LocalPlayer); if h then h.WalkSpeed = v end end end)
+refreshers[#refreshers + 1] = makeSlider("AIM FOV", 412, 60, 500, function() return Config.AimFOV end, function(v) Config.AimFOV = v end)
+refreshers[#refreshers + 1] = makeSlider("SPIN SPEED", 458, 360, 3600, function() return Config.SpinSpeed end, function(v) Config.SpinSpeed = v end)
 
 local renderConnection
-local unload = makeButton("UNLOAD / REMOVE", 466, 28)
+local unload = makeButton("UNLOAD / REMOVE", 506, 28)
 unload.BackgroundColor3 = Color3.fromRGB(54, 27, 35)
 unload.MouseButton1Click:Connect(function()
     if renderConnection then renderConnection:Disconnect() end
+    setNoClip(false)
+    setSpeed(false)
     local _, humanoid = getCharacter(LocalPlayer)
     if humanoid and State.OldAutoRotate ~= nil then humanoid.AutoRotate = State.OldAutoRotate end
-    if humanoid and State.OldWalkSpeed ~= nil then humanoid.WalkSpeed = State.OldWalkSpeed end
     ScreenGui:Destroy()
 end)
 ScreenGui.Destroying:Connect(function()
     if renderConnection then renderConnection:Disconnect() end
+    for part, oldValue in pairs(State.OriginalCollisions) do
+        if part and part.Parent then part.CanCollide = oldValue end
+    end
+    State.OriginalCollisions = {}
     local _, humanoid = getCharacter(LocalPlayer)
     if humanoid and State.OldAutoRotate ~= nil then humanoid.AutoRotate = State.OldAutoRotate end
     if humanoid and State.OldWalkSpeed ~= nil then humanoid.WalkSpeed = State.OldWalkSpeed end
@@ -304,11 +310,36 @@ setSpeed = function(enabled)
     for _, refresh in ipairs(refreshers) do pcall(refresh) end
 end
 
+setNoClip = function(enabled)
+    Config.NoClip = enabled
+    if not enabled then
+        for part, oldValue in pairs(State.OriginalCollisions) do
+            if part and part.Parent then part.CanCollide = oldValue end
+            State.OriginalCollisions[part] = nil
+        end
+    else
+        local character = LocalPlayer.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    if State.OriginalCollisions[part] == nil then
+                        State.OriginalCollisions[part] = part.CanCollide
+                    end
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+    for _, refresh in ipairs(refreshers) do pcall(refresh) end
+end
+
 LocalPlayer.CharacterAdded:Connect(function()
     task.wait(0.5)
     State.OldWalkSpeed = nil
+    State.OriginalCollisions = {}
     if Config.SpinBot then setSpin(true) end
     if Config.SpeedHack then setSpeed(true) end
+    if Config.NoClip then setNoClip(true) end
 end)
 
 UserInputService.InputBegan:Connect(function(input, processed)
@@ -317,7 +348,8 @@ UserInputService.InputBegan:Connect(function(input, processed)
     elseif input.KeyCode == Enum.KeyCode.Q then Config.AimLock = not Config.AimLock
     elseif input.KeyCode == Enum.KeyCode.E then setSpin(not Config.SpinBot)
     elseif input.KeyCode == Enum.KeyCode.R then Config.AutoShoot = not Config.AutoShoot
-    elseif input.KeyCode == Enum.KeyCode.T then setSpeed(not Config.SpeedHack) end
+    elseif input.KeyCode == Enum.KeyCode.T then setSpeed(not Config.SpeedHack)
+    elseif input.KeyCode == Enum.KeyCode.N then setNoClip(not Config.NoClip) end
     for _, refresh in ipairs(refreshers) do pcall(refresh) end
 end)
 
@@ -350,10 +382,29 @@ renderConnection = RunService.RenderStepped:Connect(function(dt)
     FOVCircle.Visible = Config.AimLock or Config.AutoShoot
 
     if Config.SpeedHack then
-        local _, humanoid = getCharacter(LocalPlayer)
+        local _, humanoid, _, root = getCharacter(LocalPlayer)
         if humanoid then
             if State.OldWalkSpeed == nil then State.OldWalkSpeed = humanoid.WalkSpeed end
             humanoid.WalkSpeed = Config.MoveSpeed
+            if root and humanoid.MoveDirection.Magnitude > 0.01 then
+                local direction = humanoid.MoveDirection.Unit
+                local velocity = root.AssemblyLinearVelocity
+                root.AssemblyLinearVelocity = Vector3.new(direction.X * Config.MoveSpeed, velocity.Y, direction.Z * Config.MoveSpeed)
+            end
+        end
+    end
+
+    if Config.NoClip then
+        local character = LocalPlayer.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    if State.OriginalCollisions[part] == nil then
+                        State.OriginalCollisions[part] = part.CanCollide
+                    end
+                    part.CanCollide = false
+                end
+            end
         end
     end
 
@@ -388,4 +439,4 @@ renderConnection = RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-print("[VOID HvH] Loaded | T SpeedHack | WALKSPEED slider 16-300 | Q Aim | E Spin | R Auto Shoot | RightShift Menu")
+print("[VOID HvH] Loaded | T Speed | N Noclip | WALKSPEED 16-300 | Q Aim | E Spin | R Auto Shoot | RightShift Menu")
