@@ -203,6 +203,14 @@ local function applySuspensionSettings()
 end
 
 local function applySuspensionPhysics()
+    -- Prepare the four springs on demand, so Lab sliders also work when ride height is at stock.
+    if not suspensionCar then
+        local activeCar = getVehicle()
+        if activeCar and not prepareSuspensionState(activeCar) then
+            warn("[HydraulicsUI] Suspension Lab: не удалось найти все 4 пружины.")
+            return
+        end
+    end
     if not suspensionCar then return end
 
     for _, spring in ipairs(suspensionSprings) do
@@ -264,6 +272,7 @@ local function setSuspensionOffset(value)
     if car then
         if prepareSuspensionState(car) then
             applySuspensionSettings()
+            applySuspensionPhysics()
         else
             warn("[HydraulicsUI] Не найдены все 4 пружины FL/FR/RL/RR.")
         end
@@ -880,8 +889,13 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function()
         if isWaveHopOn then stopWaveHop() end
         restoreSuspensionState()
         currentCar = v
-        if currentCar and math.abs(selectedSuspensionOffset) > 0.001 then
-            if prepareSuspensionState(currentCar) then applySuspensionSettings() end
+        local hasCustomTuning = math.abs(selectedStiffnessScale - 1) > 0.001
+            or math.abs(selectedDampingScale - 1) > 0.001
+        if currentCar and (math.abs(selectedSuspensionOffset) > 0.001 or hasCustomTuning) then
+            if prepareSuspensionState(currentCar) then
+                applySuspensionSettings()
+                applySuspensionPhysics()
+            end
         end
     end
 end)
