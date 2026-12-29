@@ -285,8 +285,8 @@ local function updateButtons()
         btnDrift.TextColor3      = isDriftOn and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
     end
     if btnDrift2 then
-        btnDrift2.BackgroundColor3 = isDrift2On and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
-        btnDrift2.TextColor3 = isDrift2On and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(220, 220, 220)
+        btnDrift2.BackgroundColor3 = isDrift2On and Color3.fromRGB(255, 110, 35) or Color3.fromRGB(75, 35, 25)
+        btnDrift2.TextColor3 = Color3.fromRGB(255, 245, 235)
     end
     if btnWaveHop then
         btnWaveHop.BackgroundColor3 = isWaveHopOn and Color3.fromRGB(0, 200, 220) or Color3.fromRGB(30, 30, 30)
@@ -718,7 +718,7 @@ local function toggleDrift2()
             -- Strong assist from low speed, increasing smoothly with horizontal road speed.
             local speedFactor = math.clamp(horizontalSpeed / DRIFT.YAW_FULL_SPEED, 0, 1)
             local assist = DRIFT.LOW_SPEED_RATE + (1 - DRIFT.LOW_SPEED_RATE) * speedFactor
-            yaw.AngularVelocity = Vector3.new(0, -smoothedSteer * (DRIFT.YAW_RATE * 2) * assist, 0)
+            yaw.AngularVelocity = Vector3.new(0, -smoothedSteer * (DRIFT.YAW_RATE * 4) * assist, 0)
 
             task.wait(DRIFT.UPDATE_RATE)
         end
@@ -864,7 +864,7 @@ syncMenuPosition()
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 20)
 Title.BackgroundTransparency = 1
-Title.Text = "ГИДРАВЛИКА"
+Title.Text = "ГИДРАВЛИКА • DRIFT 2 X4"
 Title.TextColor3 = Color3.fromRGB(150, 150, 150)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 10
@@ -899,7 +899,7 @@ btnHydra  = createBtn("🔽 ПОДПРЫГИВАНИЯ", 25, toggleHydra)
 btnSway   = createBtn("↔️ ПОКАЧИВАНИЯ",   60, toggleSway)
 btnLean   = createBtn("↘️ ФИКС. НАКЛОН",   95, toggleLean)
 btnDrift  = createBtn("🏁 DRIFT MODE",    130, toggleDrift)
-btnDrift2 = createBtn("🔥 DRIFT MODE 2",  165, toggleDrift2)
+btnDrift2 = createBtn("🔥 DRIFT 2 • EXTREME X4",  165, toggleDrift2)
 btnWaveHop = createBtn("↗ ЗАД → ПЕРЕД",   200, toggleWaveHop)
 
 -- Live angle slider for FIX LEAN: 0..45 degrees.
