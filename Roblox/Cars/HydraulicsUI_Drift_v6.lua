@@ -545,6 +545,7 @@ local function toggleDrift()
     if isSwayOn then stopSway() end
     if isLeanOn then stopLean() end
     if isHydraOn then stopHydra() end
+    if isDrift2On then stopDrift2() end
 
     local seat = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
     seat = seat and seat.SeatPart
@@ -637,6 +638,7 @@ local function toggleDrift2()
     if isSwayOn then stopSway() end
     if isLeanOn then stopLean() end
     if isHydraOn then stopHydra() end
+    if isDriftOn then stopDrift() end
 
     local seat = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
     seat = seat and seat.SeatPart
@@ -885,6 +887,7 @@ local function createBtn(text, yPos, onClick)
     btn.MouseEnter:Connect(function()
         local active = (btn == btnHydra and isHydraOn) or (btn == btnSway and isSwayOn)
             or (btn == btnLean and isLeanOn) or (btn == btnDrift and isDriftOn)
+            or (btn == btnDrift2 and isDrift2On)
         if not active then TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(50, 50, 50)}):Play() end
     end)
     btn.MouseLeave:Connect(updateButtons)
