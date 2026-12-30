@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT-PROFILE-TRANSFER-V2-SMOOTH2"
+local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT-BRAKES-RWD-BIAS1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -41,6 +41,7 @@ local currentCar, hydraCar, swayCar, leanCar, driftCar = nil, nil, nil, nil, nil
 local isHydraOn, isSwayOn, isLeanOn, isDriftOn = false, false, false, false
 local isDrift2On = false
 local drift2Car, drift2Coroutine = nil, nil
+local driftTuneSnapshot = nil
 local hydraCoroutine, swayCoroutine, leanCoroutine, driftCoroutine = nil, nil, nil, nil
 local btnHydra, btnSway, btnLean, btnDrift, btnDrift2, btnWaveHop
 local leanTuneData, originalLeanSpeedLimit = nil, nil
@@ -124,6 +125,114 @@ local DRIFT2 = {
     YAW_TORQUE_MIN    = 35000,
     UPDATE_RATE       = 0.03,
 }
+
+
+-- Temporary A-Chassis Tune overrides used only while a Drift mode is active.
+local DRIFT_TUNE = {
+    BRAKE_MULTIPLIER = 1.35,
+    PARKING_BRAKE_MULTIPLIER = 1.15,
+    REAR_TORQUE_BIAS = 1.0, -- A-Chassis AWD: 1.0 = 100% rear torque bias
+}
+
+local function findAChassisTuneModule(car)
+    if not car then return nil end
+
+    local preferred = nil
+    local fallback = nil
+    for _, item in ipairs(car:GetDescendants()) do
+        if item:IsA("ModuleScript") then
+            if item.Name == "A-Chassis Tune" then
+                preferred = item
+                break
+            elseif item.Name == "Tune" and item.Parent and item.Parent.Name == "A-Chassis Tune" then
+                fallback = item
+            end
+        end
+    end
+    return preferred or fallback
+end
+
+local function applyDriftVehicleTune(car, modeName)
+    if driftTuneSnapshot and driftTuneSnapshot.car == car then
+        return true
+    elseif driftTuneSnapshot then
+        local oldCar = driftTuneSnapshot.car
+        if oldCar then
+            local oldTune = driftTuneSnapshot.tune
+            if oldTune then
+                pcall(function()
+                    oldTune.BrakeForce = driftTuneSnapshot.brakeForce
+                    if driftTuneSnapshot.parkingBrakeForce ~= nil then
+                        oldTune.PBrakeForce = driftTuneSnapshot.parkingBrakeForce
+                    end
+                    if driftTuneSnapshot.torqueVector ~= nil then
+                        oldTune.TorqueVector = driftTuneSnapshot.torqueVector
+                    end
+                end)
+            end
+        end
+        driftTuneSnapshot = nil
+    end
+
+    local tuneModule = findAChassisTuneModule(car)
+    if not tuneModule then
+        warn("[HydraulicsUI] " .. modeName .. ": не найден ModuleScript A-Chassis Tune; усиление штатных тормозов и RWD-bias не применены.")
+        return false
+    end
+
+    local ok, tune = pcall(require, tuneModule)
+    if not ok or type(tune) ~= "table" or type(tune.BrakeForce) ~= "number" then
+        warn("[HydraulicsUI] " .. modeName .. ": не удалось безопасно прочитать A-Chassis Tune.")
+        return false
+    end
+
+    driftTuneSnapshot = {
+        car = car,
+        tuneModule = tuneModule,
+        tune = tune,
+        brakeForce = tune.BrakeForce,
+        parkingBrakeForce = tune.PBrakeForce,
+        torqueVector = tune.TorqueVector,
+        drivetrain = tune.Config,
+    }
+
+    tune.BrakeForce = driftTuneSnapshot.brakeForce * DRIFT_TUNE.BRAKE_MULTIPLIER
+    if type(tune.PBrakeForce) == "number" then
+        tune.PBrakeForce = driftTuneSnapshot.parkingBrakeForce * DRIFT_TUNE.PARKING_BRAKE_MULTIPLIER
+    end
+
+    if tune.Config == "AWD" and type(tune.TorqueVector) == "number" then
+        tune.TorqueVector = DRIFT_TUNE.REAR_TORQUE_BIAS
+        print("[HydraulicsUI] " .. modeName .. ": тормоза усилены, AWD настроен на 100% задний torque bias.")
+    elseif tune.Config == "RWD" then
+        print("[HydraulicsUI] " .. modeName .. ": тормоза усилены; машина уже RWD.")
+    elseif tune.Config == "FWD" then
+        warn("[HydraulicsUI] " .. modeName .. ": тормоза усилены, но Tune.Config=FWD. Безопасно переключить уже запущенный A-Chassis FWD в RWD этим способом нельзя.")
+    else
+        warn("[HydraulicsUI] " .. modeName .. ": тормоза усилены; тип привода не распознан, RWD не менял.")
+    end
+
+    return true
+end
+
+local function restoreDriftVehicleTune(car)
+    local snapshot = driftTuneSnapshot
+    if not snapshot or (car and snapshot.car ~= car) then return end
+
+    local tune = snapshot.tune
+    if tune then
+        pcall(function()
+            tune.BrakeForce = snapshot.brakeForce
+            if snapshot.parkingBrakeForce ~= nil then
+                tune.PBrakeForce = snapshot.parkingBrakeForce
+            end
+            if snapshot.torqueVector ~= nil then
+                tune.TorqueVector = snapshot.torqueVector
+            end
+        end)
+    end
+    driftTuneSnapshot = nil
+end
 
 
 -- ==========================================
@@ -464,6 +573,7 @@ local function stopDrift()
         cleanTune(driftCar, "Tune_Drift")
         cleanTune(driftCar, "Tune_Drift_Yaw")
         cleanTune(driftCar, "Tune_Drift_Attachment")
+        restoreDriftVehicleTune(driftCar)
     end
     driftCar = nil
     updateButtons()
@@ -477,6 +587,7 @@ local function stopDrift2()
         cleanTune(drift2Car, "Tune_Drift2")
         cleanTune(drift2Car, "Tune_Drift2_Yaw")
         cleanTune(drift2Car, "Tune_Drift2_Attachment")
+        restoreDriftVehicleTune(drift2Car)
     end
     drift2Car = nil
     applySuspensionPhysics()
@@ -648,6 +759,7 @@ local function toggleDrift()
         return
     end
 
+    applyDriftVehicleTune(car, "DRIFT")
     isDriftOn = true
     driftCar = car
     updateButtons()
@@ -713,6 +825,7 @@ local function toggleDrift()
         if boost and boost.Parent then boost:Destroy() end
         if yaw and yaw.Parent then yaw:Destroy() end
         if attachment and attachment.Parent then attachment:Destroy() end
+        restoreDriftVehicleTune(driftCar)
         isDriftOn = false
         driftCar = nil
         updateButtons()
@@ -745,6 +858,7 @@ local function toggleDrift2()
         warn("[HydraulicsUI] Не найдены все 4 пружины; мягкая подвеска не включена.")
         return
     end
+    applyDriftVehicleTune(car, "DRIFT V2")
     isDrift2On = true
     drift2Car = car
     applySuspensionPhysics()
@@ -817,6 +931,7 @@ local function toggleDrift2()
         if boost and boost.Parent then boost:Destroy() end
         if yaw and yaw.Parent then yaw:Destroy() end
         if attachment and attachment.Parent then attachment:Destroy() end
+        restoreDriftVehicleTune(drift2Car)
         isDrift2On = false
         drift2Car = nil
         updateButtons()
