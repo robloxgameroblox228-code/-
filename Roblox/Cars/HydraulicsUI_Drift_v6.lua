@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-IMPULSE1"
+local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-SWIM1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1473,10 +1473,10 @@ end)
 local farmUiConnections = {}
 local farmHeartbeatConnection = nil
 local farmButton, farmPanel, farmStatus
-local farmWalkButton, farmJumpButton, farmFlyButton
-local farmWalkBindButton, farmJumpBindButton, farmFlyBindButton
-local farmWalkEnabled, farmJumpEnabled, farmFlyEnabled = false, false, false
-local farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
+local farmWalkButton, farmJumpButton, farmFlyButton, farmSwimButton
+local farmWalkBindButton, farmJumpBindButton, farmFlyBindButton, farmSwimBindButton
+local farmWalkEnabled, farmJumpEnabled, farmFlyEnabled, farmSwimEnabled = false, false, false, false
+local farmWalkSpeed, farmJumpPower, farmFlySpeed, farmSwimSpeed = 48, 110, 70, 42
 local farmJumpBoost = 42
 local farmImpulseAccumulator = 0
 local FARM_PUSH_INTERVAL = 0.10
@@ -1488,11 +1488,15 @@ local farmBindings = {
     walk = Enum.KeyCode.F6,
     jump = Enum.KeyCode.F7,
     fly = Enum.KeyCode.F8,
+    swim = Enum.KeyCode.F9,
 }
 local farmWaitingBind = nil
 local farmHumanoid, farmRoot = nil, nil
 local farmOriginals = nil
 local farmFlyVelocity, farmFlyGyro = nil, nil
+local farmSwimVelocity, farmSwimGyro = nil, nil
+local farmSwimCurrentVelocity = Vector3.zero
+local FARM_SWIM_ACCELERATION = 2.8
 local farmJumpConnection = nil
 
 local function setFarmStatus(message)
@@ -1513,6 +1517,7 @@ local function farmRefreshButtons()
     paint(farmWalkButton, "ТОЛЧКИ СЗАДИ", farmWalkEnabled)
     paint(farmJumpButton, "ДЛИННЫЙ ПРЫЖОК", farmJumpEnabled)
     paint(farmFlyButton, "FLY", farmFlyEnabled)
+    paint(farmSwimButton, "SWIM", farmSwimEnabled)
 end
 
 local function farmUpdateBindLabels()
@@ -1521,6 +1526,7 @@ local function farmUpdateBindLabels()
         {name = "walk", button = farmWalkBindButton},
         {name = "jump", button = farmJumpBindButton},
         {name = "fly", button = farmFlyBindButton},
+        {name = "swim", button = farmSwimBindButton},
     }) do
         if item.button then
             item.button.Text = farmWaitingBind == item.name
@@ -1650,6 +1656,54 @@ local function stopFarmFly()
     removeFarmFlyObjects()
 end
 
+local function removeFarmSwimObjects()
+    if farmSwimVelocity then
+        pcall(function() farmSwimVelocity:Destroy() end)
+        farmSwimVelocity = nil
+    end
+    if farmSwimGyro then
+        pcall(function() farmSwimGyro:Destroy() end)
+        farmSwimGyro = nil
+    end
+    farmSwimCurrentVelocity = Vector3.zero
+    if farmHumanoid and farmOriginals then
+        pcall(function() farmHumanoid.AutoRotate = farmOriginals.AutoRotate end)
+    end
+end
+
+local function startFarmSwim()
+    if not farmHumanoid or not farmRoot or not farmRoot.Parent then return false end
+    if farmSwimVelocity and farmSwimVelocity.Parent == farmRoot then return true end
+    removeFarmSwimObjects()
+
+    local velocity = Instance.new("BodyVelocity")
+    velocity.Name = "Farm_SwimVelocity"
+    velocity.MaxForce = Vector3.new(1000000000, 1000000000, 1000000000)
+    velocity.P = 7000
+    velocity.Velocity = farmRoot.AssemblyLinearVelocity
+    velocity.Parent = farmRoot
+
+    local gyro = Instance.new("BodyGyro")
+    gyro.Name = "Farm_SwimGyro"
+    gyro.MaxTorque = Vector3.new(1000000000, 1000000000, 1000000000)
+    gyro.P = 7000
+    gyro.D = 550
+    gyro.CFrame = farmRoot.CFrame
+    gyro.Parent = farmRoot
+
+    farmSwimVelocity = velocity
+    farmSwimGyro = gyro
+    farmSwimCurrentVelocity = farmRoot.AssemblyLinearVelocity
+    if farmOriginals then
+        pcall(function() farmHumanoid.AutoRotate = false end)
+    end
+    return true
+end
+
+local function stopFarmSwim()
+    removeFarmSwimObjects()
+end
+
 local function ensureFarmCharacter()
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -1658,6 +1712,7 @@ local function ensureFarmCharacter()
 
     if humanoid ~= farmHumanoid then
         removeFarmFlyObjects()
+        removeFarmSwimObjects()
         detachFarmJumpBoost()
         restoreFarmHumanoid()
         farmHumanoid = humanoid
@@ -1672,10 +1727,13 @@ local function ensureFarmCharacter()
         applyFarmWalk()
         applyFarmJump()
         if farmFlyEnabled then startFarmFly() end
+        if farmSwimEnabled then startFarmSwim() end
     elseif root ~= farmRoot then
         stopFarmFly()
+        stopFarmSwim()
         farmRoot = root
         if farmFlyEnabled then startFarmFly() end
+        if farmSwimEnabled then startFarmSwim() end
     end
     return true
 end
@@ -1708,6 +1766,10 @@ end
 
 local function setFarmFly(enabled)
     farmFlyEnabled = enabled
+    if enabled and farmSwimEnabled then
+        farmSwimEnabled = false
+        stopFarmSwim()
+    end
     if enabled then
         if not ensureFarmCharacter() or not startFarmFly() then
             farmFlyEnabled = false
@@ -1729,6 +1791,29 @@ local function toggleFarmJump()
 end
 local function toggleFarmFly()
     setFarmFly(not farmFlyEnabled)
+end
+
+local function setFarmSwim(enabled)
+    farmSwimEnabled = enabled
+    if enabled and farmFlyEnabled then
+        farmFlyEnabled = false
+        stopFarmFly()
+    end
+    if enabled then
+        if not ensureFarmCharacter() or not startFarmSwim() then
+            farmSwimEnabled = false
+            setFarmStatus("SWIM НЕ ЗАПУСТИЛСЯ")
+        else
+            setFarmStatus("SWIM ВКЛ • WASD / SPACE / CTRL")
+        end
+    else
+        stopFarmSwim()
+    end
+    farmRefreshButtons()
+end
+
+local function toggleFarmSwim()
+    setFarmSwim(not farmSwimEnabled)
 end
 
 -- Repeated forward impulses are applied behind and slightly below the root.
@@ -1781,8 +1866,10 @@ local function stopFarmMovement()
     farmWalkEnabled = false
     farmJumpEnabled = false
     farmFlyEnabled = false
+    farmSwimEnabled = false
     farmImpulseAccumulator = 0
     stopFarmFly()
+    stopFarmSwim()
     detachFarmJumpBoost()
     restoreFarmHumanoid()
     farmHumanoid = nil
@@ -1813,8 +1900,8 @@ farmButtonStroke.Parent = farmButton
 
 farmPanel = Instance.new("Frame")
 farmPanel.Name = "FarmMenuPanel"
-farmPanel.Size = UDim2.new(0, 246, 0, 390)
-farmPanel.Position = UDim2.new(0, 250, 0.5, -195)
+farmPanel.Size = UDim2.new(0, 246, 0, 455)
+farmPanel.Position = UDim2.new(0, 250, 0.5, -227.5)
 farmPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
 farmPanel.BorderSizePixel = 0
 farmPanel.Visible = false
@@ -1856,7 +1943,7 @@ farmStatus = Instance.new("TextLabel")
 farmStatus.Size = UDim2.new(1, -20, 0, 24)
 farmStatus.Position = UDim2.new(0, 10, 0, 35)
 farmStatus.BackgroundColor3 = Color3.fromRGB(25, 34, 38)
-farmStatus.Text = "ГОТОВ • F6 / F7 / F8"
+farmStatus.Text = "ГОТОВ • F6 / F7 / F8 / F9"
 farmStatus.TextColor3 = Color3.fromRGB(205, 225, 215)
 farmStatus.Font = Enum.Font.GothamBold
 farmStatus.TextSize = 9
@@ -1908,10 +1995,13 @@ farmJumpButton = createFarmToggle("ДЛИННЫЙ ПРЫЖОК", 103)
 farmJumpBindButton = createFarmBindButton(103, "jump")
 farmFlyButton = createFarmToggle("FLY", 138)
 farmFlyBindButton = createFarmBindButton(138, "fly")
+farmSwimButton = createFarmToggle("SWIM", 173)
+farmSwimBindButton = createFarmBindButton(173, "swim")
 
 farmUiConnections[#farmUiConnections + 1] = farmWalkButton.MouseButton1Click:Connect(toggleFarmWalk)
 farmUiConnections[#farmUiConnections + 1] = farmJumpButton.MouseButton1Click:Connect(toggleFarmJump)
 farmUiConnections[#farmUiConnections + 1] = farmFlyButton.MouseButton1Click:Connect(toggleFarmFly)
+farmUiConnections[#farmUiConnections + 1] = farmSwimButton.MouseButton1Click:Connect(toggleFarmSwim)
 
 local function createFarmSlider(labelText, y, minimum, maximum, getter, setter)
     local label = Instance.new("TextLabel")
@@ -1996,7 +2086,7 @@ local function createFarmSlider(labelText, y, minimum, maximum, getter, setter)
 end
 
 local refreshFarmWalkSlider = createFarmSlider(
-    "ЦЕЛЬ СКОРОСТИ", 179, 16, 120,
+    "ЦЕЛЬ СКОРОСТИ", 214, 16, 120,
     function() return farmWalkSpeed end,
     function(value)
         farmWalkSpeed = math.floor(value + 0.5)
@@ -2004,7 +2094,7 @@ local refreshFarmWalkSlider = createFarmSlider(
     end
 )
 local refreshFarmJumpSlider = createFarmSlider(
-    "СИЛА ПРЫЖКА", 229, 50, 180,
+    "СИЛА ПРЫЖКА", 259, 50, 180,
     function() return farmJumpPower end,
     function(value)
         farmJumpPower = math.floor(value + 0.5)
@@ -2012,14 +2102,20 @@ local refreshFarmJumpSlider = createFarmSlider(
     end
 )
 local refreshFarmFlySlider = createFarmSlider(
-    "СКОРОСТЬ ПОЛЁТА", 279, 20, 160,
+    "СКОРОСТЬ ПОЛЁТА", 304, 20, 160,
     function() return farmFlySpeed end,
     function(value) farmFlySpeed = math.floor(value + 0.5) end
 )
 
+local refreshFarmSwimSlider = createFarmSlider(
+    "СКОРОСТЬ ПЛАВАНИЯ", 349, 10, 100,
+    function() return farmSwimSpeed end,
+    function(value) farmSwimSpeed = math.floor(value + 0.5) end
+)
+
 local farmReset = Instance.new("TextButton")
 farmReset.Size = UDim2.new(1, -20, 0, 27)
-farmReset.Position = UDim2.new(0, 10, 0, 331)
+farmReset.Position = UDim2.new(0, 10, 0, 394)
 farmReset.BackgroundColor3 = Color3.fromRGB(65, 55, 33)
 farmReset.Text = "СБРОСИТЬ РЕЖИМЫ И НАСТРОЙКИ"
 farmReset.TextColor3 = Color3.fromRGB(255, 230, 185)
@@ -2033,18 +2129,20 @@ farmUiConnections[#farmUiConnections + 1] = farmReset.MouseButton1Click:Connect(
     setFarmWalk(false)
     setFarmJump(false)
     setFarmFly(false)
-    farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
+    setFarmSwim(false)
+    farmWalkSpeed, farmJumpPower, farmFlySpeed, farmSwimSpeed = 48, 110, 70, 42
     refreshFarmWalkSlider()
     refreshFarmJumpSlider()
     refreshFarmFlySlider()
+    refreshFarmSwimSlider()
     setFarmStatus("НАСТРОЙКИ СБРОШЕНЫ")
 end)
 
 local farmHint = Instance.new("TextLabel")
 farmHint.Size = UDim2.new(1, -20, 0, 19)
-farmHint.Position = UDim2.new(0, 10, 0, 365)
+farmHint.Position = UDim2.new(0, 10, 0, 428)
 farmHint.BackgroundTransparency = 1
-farmHint.Text = "FLY: WASD • SPACE ВВЕРХ • CTRL ВНИЗ"
+farmHint.Text = "FLY / SWIM: WASD • SPACE ВВЕРХ • CTRL ВНИЗ"
 farmHint.TextColor3 = Color3.fromRGB(125, 155, 140)
 farmHint.Font = Enum.Font.Gotham
 farmHint.TextSize = 8
@@ -2081,11 +2179,13 @@ farmUiConnections[#farmUiConnections + 1] = UIS.InputBegan:Connect(function(inpu
         toggleFarmJump()
     elseif input.KeyCode == farmBindings.fly then
         toggleFarmFly()
+    elseif input.KeyCode == farmBindings.swim then
+        toggleFarmSwim()
     end
 end)
 
-farmHeartbeatConnection = RunService.Heartbeat:Connect(function()
-    if farmWalkEnabled or farmJumpEnabled or farmFlyEnabled then
+farmHeartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
+    if farmWalkEnabled or farmJumpEnabled or farmFlyEnabled or farmSwimEnabled then
         if not ensureFarmCharacter() then return end
         if farmWalkEnabled then
             applyFarmWalkImpulse(deltaTime)
@@ -2116,6 +2216,26 @@ farmHeartbeatConnection = RunService.Heartbeat:Connect(function()
             farmRoot.Position,
             farmRoot.Position + camera.CFrame.LookVector
         )
+    end
+
+    if farmSwimEnabled and farmSwimVelocity and farmSwimGyro and farmRoot and farmRoot.Parent then
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+
+        local direction = Vector3.zero
+        if UIS:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.new(0, 1, 0) end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.new(0, 1, 0) end
+
+        if direction.Magnitude > 1 then direction = direction.Unit end
+        local targetVelocity = direction * farmSwimSpeed
+        local smoothAlpha = 1 - math.exp(-FARM_SWIM_ACCELERATION * math.max(deltaTime, 0))
+        farmSwimCurrentVelocity = farmSwimCurrentVelocity:Lerp(targetVelocity, smoothAlpha)
+        farmSwimVelocity.Velocity = farmSwimCurrentVelocity
+        farmSwimGyro.CFrame = camera.CFrame
     end
 end)
 
