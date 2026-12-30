@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.29.1-RESTORED-HOP-HYDROPOWER3-SLOWFLOW"
+local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT-STEERING-FIX1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -100,14 +100,27 @@ local SUSPENSION_TUNING = {
     DRIFT2_DAMPING = 0.45,
 }
 
--- Drift tuning. Suspension remains completely stock; only steering assist and launch boost are added.
+-- Drift tuning. The yaw assist stays deliberately light so it does not fight A-Chassis steering.
 local DRIFT = {
-    BOOST_ACCEL    = 28,   -- unchanged forward launch assist
-    YAW_RATE       = 0.78, -- stronger but still bounded steering assist
-    YAW_FULL_SPEED = 18,   -- full steering assist at a moderate road speed
-    LOW_SPEED_RATE = 0.82, -- retain strong response when moving slowly
-    STEER_RESPONSE = 10,   -- smooth input changes to avoid sudden yaw snaps
-    UPDATE_RATE    = 0.03,
+    BOOST_ACCEL       = 28,    -- keep the original forward boost
+    YAW_RATE          = 0.52,  -- gentle drift assistance; stock steering remains dominant
+    YAW_FULL_SPEED    = 24,    -- fade in assistance more gradually with road speed
+    LOW_SPEED_RATE    = 0.24,  -- avoid forcing the chassis around at low speed
+    STEER_RESPONSE    = 10,    -- keep input tracking responsive
+    YAW_TORQUE_SCALE  = 520,   -- much lower than the old 2400 multiplier
+    YAW_TORQUE_MIN    = 15000,
+    UPDATE_RATE       = 0.03,
+}
+
+-- Drift V2 has its own softer turn curve instead of multiplying the old yaw rate by four.
+local DRIFT2 = {
+    YAW_RATE          = 1.15,
+    YAW_FULL_SPEED    = 24,
+    LOW_SPEED_RATE    = 0.25,
+    STEER_RESPONSE    = 5.5,   -- slower ramp-in/ramp-out to remove snap turning
+    YAW_TORQUE_SCALE  = 850,
+    YAW_TORQUE_MIN    = 18000,
+    UPDATE_RATE       = 0.03,
 }
 
 
@@ -651,7 +664,7 @@ local function toggleDrift()
 
     local yaw = Instance.new("BodyAngularVelocity")
     yaw.Name = "Tune_Drift_Yaw"
-    yaw.MaxTorque = Vector3.new(0, math.max(getSafeMass(chassis) * 2400, 50000), 0)
+    yaw.MaxTorque = Vector3.new(0, math.max(getSafeMass(chassis) * DRIFT.YAW_TORQUE_SCALE, DRIFT.YAW_TORQUE_MIN), 0)
     yaw.AngularVelocity = Vector3.zero
     yaw.Parent = chassis
 
@@ -749,7 +762,7 @@ local function toggleDrift2()
 
     local yaw = Instance.new("BodyAngularVelocity")
     yaw.Name = "Tune_Drift2_Yaw"
-    yaw.MaxTorque = Vector3.new(0, math.max(getSafeMass(chassis) * 2400, 50000), 0)
+    yaw.MaxTorque = Vector3.new(0, math.max(getSafeMass(chassis) * DRIFT2.YAW_TORQUE_SCALE, DRIFT2.YAW_TORQUE_MIN), 0)
     yaw.AngularVelocity = Vector3.zero
     yaw.Parent = chassis
 
@@ -769,7 +782,7 @@ local function toggleDrift2()
 
             local targetSteer = math.clamp(seat.SteerFloat, -1, 1)
             if math.abs(targetSteer) < 0.025 then targetSteer = 0 end
-            local blend = 1 - math.exp(-DRIFT.STEER_RESPONSE * dt)
+            local blend = 1 - math.exp(-DRIFT2.STEER_RESPONSE * dt)
             smoothedSteer += (targetSteer - smoothedSteer) * blend
 
             local throttle = math.clamp(seat.ThrottleFloat, 0, 1)
@@ -786,11 +799,11 @@ local function toggleDrift2()
             end
 
             -- Strong assist from low speed, increasing smoothly with horizontal road speed.
-            local speedFactor = math.clamp(horizontalSpeed / DRIFT.YAW_FULL_SPEED, 0, 1)
-            local assist = DRIFT.LOW_SPEED_RATE + (1 - DRIFT.LOW_SPEED_RATE) * speedFactor
-            yaw.AngularVelocity = Vector3.new(0, -smoothedSteer * (DRIFT.YAW_RATE * 4) * assist, 0)
+            local speedFactor = math.clamp(horizontalSpeed / DRIFT2.YAW_FULL_SPEED, 0, 1)
+            local assist = DRIFT2.LOW_SPEED_RATE + (1 - DRIFT2.LOW_SPEED_RATE) * speedFactor
+            yaw.AngularVelocity = Vector3.new(0, -smoothedSteer * DRIFT2.YAW_RATE * assist, 0)
 
-            task.wait(DRIFT.UPDATE_RATE)
+            task.wait(DRIFT2.UPDATE_RATE)
         end
 
         if boost and boost.Parent then boost:Destroy() end
