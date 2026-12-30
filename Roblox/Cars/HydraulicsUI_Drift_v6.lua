@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT2-RESPONSIVE-STRONG-SMOOTH1"
+local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT-PROFILE-TRANSFER-V2-SMOOTH2"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -100,26 +100,27 @@ local SUSPENSION_TUNING = {
     DRIFT2_DAMPING = 0.62,
 }
 
--- Drift tuning. The yaw assist stays deliberately light so it does not fight A-Chassis steering.
+-- Standard Drift inherits the previous V2 feel, as requested.
 local DRIFT = {
-    BOOST_ACCEL       = 28,    -- keep the original forward boost
-    YAW_RATE          = 0.52,  -- gentle drift assistance; stock steering remains dominant
-    YAW_FULL_SPEED    = 24,    -- fade in assistance more gradually with road speed
-    LOW_SPEED_RATE    = 0.24,  -- avoid forcing the chassis around at low speed
-    STEER_RESPONSE    = 10,    -- keep input tracking responsive
-    YAW_TORQUE_SCALE  = 520,   -- much lower than the old 2400 multiplier
-    YAW_TORQUE_MIN    = 15000,
+    BOOST_ACCEL       = 28,
+    YAW_RATE          = 1.15,
+    YAW_FULL_SPEED    = 24,
+    LOW_SPEED_RATE    = 0.25,
+    STEER_RESPONSE    = 5.5,
+    YAW_TORQUE_SCALE  = 850,
+    YAW_TORQUE_MIN    = 18000,
     UPDATE_RATE       = 0.03,
 }
 
 -- Drift V2: stronger near-original yaw, but with a smoother steering ramp.
 local DRIFT2 = {
-    BOOST_ACCEL       = 32,    -- slightly stronger throttle push than standard Drift (28)
-    YAW_RATE          = 2.55,  -- close to the former 3.12 rad/s, without the full snap
-    YAW_FULL_SPEED    = 24,    -- keep the same speed scaling as standard Drift
-    LOW_SPEED_RATE    = 0.45,  -- more responsive while setting up a drift
-    STEER_RESPONSE    = 7.0,   -- quicker than the previous V2, still smoother than old V2
-    YAW_TORQUE_SCALE  = 1500,  -- restore stronger authority without the old 2400 setting
+    BOOST_ACCEL       = 32,    -- stronger throttle push than standard Drift
+    YAW_RATE          = 2.55,  -- high maximum yaw authority
+    YAW_FULL_SPEED    = 24,
+    LOW_SPEED_RATE    = 0.45,
+    STEER_RESPONSE    = 7.0,   -- quick input tracking
+    STEER_RATE_LIMIT  = 3.8,   -- limits how quickly steering assistance ramps, not its final strength
+    YAW_TORQUE_SCALE  = 1500,
     YAW_TORQUE_MIN    = 35000,
     UPDATE_RATE       = 0.03,
 }
@@ -784,7 +785,13 @@ local function toggleDrift2()
             local targetSteer = math.clamp(seat.SteerFloat, -1, 1)
             if math.abs(targetSteer) < 0.025 then targetSteer = 0 end
             local blend = 1 - math.exp(-DRIFT2.STEER_RESPONSE * dt)
-            smoothedSteer += (targetSteer - smoothedSteer) * blend
+            local blendedSteer = smoothedSteer + (targetSteer - smoothedSteer) * blend
+            local maxSteerStep = DRIFT2.STEER_RATE_LIMIT * dt
+            smoothedSteer += math.clamp(
+                blendedSteer - smoothedSteer,
+                -maxSteerStep,
+                maxSteerStep
+            )
 
             local throttle = math.clamp(seat.ThrottleFloat, 0, 1)
             local velocity = chassis.AssemblyLinearVelocity
