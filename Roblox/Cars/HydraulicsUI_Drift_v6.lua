@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT-BRAKES-RWD-BIAS1"
+local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-MENU1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1468,521 +1468,601 @@ end)
 -- ==========================================
 
 -- ==========================================
--- HYDRO CONTROLS: independent selectable hydraulic poses
--- Isolated add-on. Legacy hop/drift/lean/sway functions remain unchanged.
--- ==========================================
-local hydroMode = nil
-local hydroGeneration = 0
-local hydroCar = nil
-local hydroSprings = nil
-local hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
-local hydroAnimationThread = nil
-local hydroBounceThread = nil
-local hydroUiConnections = {}
-local hydroHeartbeatConnection = nil
-
-local hydroPower = 1.35
-local HYDRO_MAX_TOTAL_OFFSET = 0.70 -- keep within measured suspension travel
-
-local HYDRO_POSES = {
-    NOSE_UP = {label = "NOSE UP", values = {FL = 0.56, FR = 0.56, RL = -0.34, RR = -0.34}},
-    REAR_UP = {label = "REAR UP", values = {FL = -0.34, FR = -0.34, RL = 0.56, RR = 0.56}},
-    LEFT_TILT = {label = "LEFT TILT", values = {FL = 0.56, FR = -0.35, RL = 0.56, RR = -0.35}},
-    RIGHT_TILT = {label = "RIGHT TILT", values = {FL = -0.35, FR = 0.56, RL = -0.35, RR = 0.56}},
-    THREE_WHEEL = {label = "3-WHEEL", values = {FL = 0.65, FR = -0.38, RL = -0.38, RR = -0.38}},
-    DIAGONAL = {label = "DIAGONAL", values = {FL = 0.58, FR = -0.36, RL = -0.36, RR = 0.58}},
-    LOWRIDER = {label = "LOWRIDER", values = {FL = -0.48, FR = -0.48, RL = -0.48, RR = -0.48}},
-    HIGH_RIDE = {label = "HIGH RIDE", values = {FL = 0.48, FR = 0.48, RL = 0.48, RR = 0.48}},
+-- FARM MENU: replaces only the former second (Hydro Controls) panel.
+-- The original first suspension/drift menu above this section is left intact.
+local farmUiConnections = {}
+local farmHeartbeatConnection = nil
+local farmButton, farmPanel, farmStatus
+local farmWalkButton, farmJumpButton, farmFlyButton
+local farmWalkEnabled, farmJumpEnabled, farmFlyEnabled = false, false, false
+local farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
+local farmJumpBoost = 42
+local farmBindings = {
+    walk = Enum.KeyCode.F6,
+    jump = Enum.KeyCode.F7,
+    fly = Enum.KeyCode.F8,
 }
+local farmWaitingBind = nil
+local farmHumanoid, farmRoot = nil, nil
+local farmOriginals = nil
+local farmFlyVelocity, farmFlyGyro = nil, nil
+local farmJumpConnection = nil
 
-local hydroButton = Instance.new("TextButton")
-hydroButton.Name = "HydroControlsToggle"
-hydroButton.Size = UDim2.new(0, 46, 0, 35)
-hydroButton.Position = UDim2.new(0, 20, 0.5, 43)
-hydroButton.BackgroundColor3 = Color3.fromRGB(18, 30, 35)
-hydroButton.Text = "HYDRO"
-hydroButton.TextColor3 = Color3.fromRGB(85, 235, 230)
-hydroButton.Font = Enum.Font.GothamBold
-hydroButton.TextSize = 9
-hydroButton.BorderSizePixel = 0
-hydroButton.ZIndex = 25
-hydroButton.Parent = ScreenGui
-Instance.new("UICorner", hydroButton).CornerRadius = UDim.new(0, 8)
-local hydroButtonStroke = Instance.new("UIStroke")
-hydroButtonStroke.Color = Color3.fromRGB(0, 205, 215)
-hydroButtonStroke.Transparency = 0.2
-hydroButtonStroke.Thickness = 1
-hydroButtonStroke.Parent = hydroButton
-
-local hydroPanel = Instance.new("Frame")
-hydroPanel.Name = "HydroControlsPanel"
-hydroPanel.Size = UDim2.new(0, 232, 0, 402)
-hydroPanel.Position = UDim2.new(0, 250, 0.5, -201)
-hydroPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
-hydroPanel.BorderSizePixel = 0
-hydroPanel.Visible = false
-hydroPanel.ZIndex = 25
-hydroPanel.Parent = ScreenGui
-Instance.new("UICorner", hydroPanel).CornerRadius = UDim.new(0, 10)
-local hydroPanelStroke = Instance.new("UIStroke")
-hydroPanelStroke.Color = Color3.fromRGB(0, 205, 215)
-hydroPanelStroke.Transparency = 0.22
-hydroPanelStroke.Thickness = 1
-hydroPanelStroke.Parent = hydroPanel
-
-local hydroTitle = Instance.new("TextLabel")
-hydroTitle.Size = UDim2.new(1, -42, 0, 22)
-hydroTitle.Position = UDim2.new(0, 10, 0, 8)
-hydroTitle.BackgroundTransparency = 1
-hydroTitle.Text = "HYDRO CONTROLS"
-hydroTitle.TextColor3 = Color3.fromRGB(100, 245, 235)
-hydroTitle.Font = Enum.Font.GothamBold
-hydroTitle.TextSize = 12
-hydroTitle.TextXAlignment = Enum.TextXAlignment.Left
-hydroTitle.ZIndex = 26
-hydroTitle.Parent = hydroPanel
-
-local hydroClose = Instance.new("TextButton")
-hydroClose.Size = UDim2.new(0, 22, 0, 22)
-hydroClose.Position = UDim2.new(1, -30, 0, 7)
-hydroClose.BackgroundColor3 = Color3.fromRGB(40, 48, 52)
-hydroClose.Text = "×"
-hydroClose.TextColor3 = Color3.fromRGB(225, 235, 235)
-hydroClose.Font = Enum.Font.GothamBold
-hydroClose.TextSize = 15
-hydroClose.BorderSizePixel = 0
-hydroClose.ZIndex = 27
-hydroClose.Parent = hydroPanel
-Instance.new("UICorner", hydroClose).CornerRadius = UDim.new(0, 5)
-
-local hydroStatus = Instance.new("TextLabel")
-hydroStatus.Size = UDim2.new(1, -20, 0, 23)
-hydroStatus.Position = UDim2.new(0, 10, 0, 34)
-hydroStatus.BackgroundColor3 = Color3.fromRGB(25, 34, 38)
-hydroStatus.Text = "ГОТОВ • ВЫБЕРИ РЕЖИМ"
-hydroStatus.TextColor3 = Color3.fromRGB(205, 225, 226)
-hydroStatus.Font = Enum.Font.GothamBold
-hydroStatus.TextSize = 9
-hydroStatus.BorderSizePixel = 0
-hydroStatus.ZIndex = 26
-hydroStatus.Parent = hydroPanel
-Instance.new("UICorner", hydroStatus).CornerRadius = UDim.new(0, 5)
-
-local hydroModeButtons = {}
-local function getHydroModeLabel(name)
-    local pose = HYDRO_POSES[name]
-    if pose then return pose.label end
-    if name == "BOUNCE" then return "HYDRO BOUNCE" end
-    if name == "STREET_DANCE" then return "STREET DANCE" end
-    if name == "JACKHAMMER" then return "JACKHAMMER" end
-    if name == "CORNER_CRAWL" then return "CORNER CRAWL" end
-    if name == "CROSS_FIRE" then return "CROSS FIRE" end
-    if name == "FOUR_PUMP" then return "FOUR PUMP" end
-    if name == "SIDEWINDER" then return "SIDEWINDER" end
-    return tostring(name)
-end
-
-local function updateHydroButtons()
-    for name, button in pairs(hydroModeButtons) do
-        local active = hydroMode == name
-        button.BackgroundColor3 = active and Color3.fromRGB(0, 115, 126) or Color3.fromRGB(34, 46, 51)
-        button.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(220, 232, 234)
-        button.Text = (active and "● " or "") .. getHydroModeLabel(name)
-    end
-    if hydroMode then
-        hydroStatus.Text = getHydroModeLabel(hydroMode) .. " • АКТИВЕН"
-    else
-        hydroStatus.Text = "ГОТОВ • ВЫБЕРИ РЕЖИМ"
+local function setFarmStatus(message)
+    if farmStatus and farmStatus.Parent then
+        farmStatus.Text = message
     end
 end
 
-local function createHydroModeButton(name, label, x, y, width)
-    local button = Instance.new("TextButton")
-    button.Name = "Hydro_" .. name
-    button.Size = UDim2.new(0, width, 0, 27)
-    button.Position = UDim2.new(0, x, 0, y)
-    button.BackgroundColor3 = Color3.fromRGB(34, 46, 51)
-    button.Text = label
-    button.TextColor3 = Color3.fromRGB(220, 232, 234)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 9
-    button.BorderSizePixel = 0
-    button.AutoButtonColor = true
-    button.ZIndex = 26
-    button.Parent = hydroPanel
-    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
-    hydroModeButtons[name] = button
-    return button
-end
-
-local function hydroHasConflictingMode()
-    return isHydraOn or isSwayOn or isLeanOn or isDriftOn or isDrift2On or isWaveHopOn
-end
-
-local function getHydroSpringMap(car)
-    if not car or not prepareSuspensionState(car) then return nil end
-    local wheels = car:FindFirstChild("Wheels")
-    if not wheels then return nil end
-    local result = {}
-    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-        local wheel = wheels:FindFirstChild(wheelName)
-        local spring = wheel and wheel:FindFirstChild("Spring")
-        if not spring or not spring:IsA("SpringConstraint") then return nil end
-        result[wheelName] = spring
+local function farmRefreshButtons()
+    local function paint(button, label, enabled)
+        if not button then return end
+        button.Text = label .. (enabled and "  •  ВКЛ" or "  •  ВЫКЛ")
+        button.BackgroundColor3 = enabled
+            and Color3.fromRGB(0, 115, 126)
+            or Color3.fromRGB(34, 46, 51)
+        button.TextColor3 = Color3.fromRGB(235, 245, 245)
     end
-    return result
+    paint(farmWalkButton, "БЫСТРАЯ ХОДЬБА", farmWalkEnabled)
+    paint(farmJumpButton, "ДЛИННЫЙ ПРЫЖОК", farmJumpEnabled)
+    paint(farmFlyButton, "FLY", farmFlyEnabled)
 end
 
-local function scaleHydroPulse(value)
-    local powered = value * hydroPower
-    local minPulse = -HYDRO_MAX_TOTAL_OFFSET - selectedSuspensionOffset
-    local maxPulse = HYDRO_MAX_TOTAL_OFFSET - selectedSuspensionOffset
-    return math.clamp(powered, minPulse, maxPulse)
-end
-
-local function hydroTransition(target, duration, generation, car, springMap)
-    local from = {FL = hydroCurrentPose.FL, FR = hydroCurrentPose.FR, RL = hydroCurrentPose.RL, RR = hydroCurrentPose.RR}
-    local scaledTarget = {}
-    for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-        scaledTarget[wheelName] = scaleHydroPulse(target[wheelName] or 0)
-    end
-    local started = os.clock()
-    while true do
-        if generation ~= hydroGeneration or suspensionCar ~= car then return false end
-        local alpha = math.clamp((os.clock() - started) / duration, 0, 1)
-        local eased = alpha * alpha * (3 - 2 * alpha)
-        for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-            local value = from[wheelName] + (scaledTarget[wheelName] - from[wheelName]) * eased
-            hydroCurrentPose[wheelName] = value
-            suspensionPulses[springMap[wheelName]] = value
+local function farmUpdateBindLabels()
+    if not farmPanel then return end
+    for _, item in ipairs({
+        {name = "walk", button = farmWalkBindButton},
+        {name = "jump", button = farmJumpBindButton},
+        {name = "fly", button = farmFlyBindButton},
+    }) do
+        if item.button then
+            item.button.Text = farmWaitingBind == item.name
+                and "НАЖМИ..."
+                or farmBindings[item.name].Name
         end
-        applySuspensionSettings()
-        if alpha >= 1 then break end
-        task.wait()
+    end
+end
+
+local function restoreFarmHumanoid()
+    if farmHumanoid and farmOriginals then
+        pcall(function()
+            farmHumanoid.WalkSpeed = farmOriginals.WalkSpeed
+            farmHumanoid.UseJumpPower = farmOriginals.UseJumpPower
+            farmHumanoid.JumpPower = farmOriginals.JumpPower
+            farmHumanoid.JumpHeight = farmOriginals.JumpHeight
+            farmHumanoid.AutoRotate = farmOriginals.AutoRotate
+        end)
+    end
+    farmOriginals = nil
+end
+
+local function removeFarmFlyObjects()
+    if farmFlyVelocity then
+        pcall(function() farmFlyVelocity:Destroy() end)
+        farmFlyVelocity = nil
+    end
+    if farmFlyGyro then
+        pcall(function() farmFlyGyro:Destroy() end)
+        farmFlyGyro = nil
+    end
+    if farmHumanoid and farmOriginals then
+        pcall(function() farmHumanoid.AutoRotate = farmOriginals.AutoRotate end)
+    end
+end
+
+local function detachFarmJumpBoost()
+    if farmJumpConnection then
+        pcall(function() farmJumpConnection:Disconnect() end)
+        farmJumpConnection = nil
+    end
+end
+
+local function applyFarmWalk()
+    if farmHumanoid and farmHumanoid.Parent and farmWalkEnabled then
+        pcall(function() farmHumanoid.WalkSpeed = farmWalkSpeed end)
+    end
+end
+
+local function applyFarmJump()
+    if not farmHumanoid or not farmHumanoid.Parent then return end
+    if farmJumpEnabled then
+        pcall(function()
+            farmHumanoid.UseJumpPower = true
+            farmHumanoid.JumpPower = farmJumpPower
+        end)
+        if not farmJumpConnection then
+            farmJumpConnection = farmHumanoid.Jumping:Connect(function(active)
+                if not active or not farmJumpEnabled then return end
+                local root = farmRoot
+                if not root or not root.Parent then return end
+                task.defer(function()
+                    if not farmJumpEnabled or farmRoot ~= root or not root.Parent then return end
+                    local camera = workspace.CurrentCamera
+                    local forward = camera and camera.CFrame.LookVector or root.CFrame.LookVector
+                    local flat = Vector3.new(forward.X, 0, forward.Z)
+                    if flat.Magnitude < 0.05 then
+                        local look = root.CFrame.LookVector
+                        flat = Vector3.new(look.X, 0, look.Z)
+                    end
+                    if flat.Magnitude > 0.05 then
+                        local velocity = root.AssemblyLinearVelocity
+                        local push = flat.Unit * farmJumpBoost
+                        root.AssemblyLinearVelocity = Vector3.new(
+                            velocity.X + push.X,
+                            math.max(velocity.Y, farmJumpPower * 0.42),
+                            velocity.Z + push.Z
+                        )
+                    end
+                end)
+            end)
+        end
+    else
+        detachFarmJumpBoost()
+        if farmOriginals then
+            pcall(function()
+                farmHumanoid.UseJumpPower = farmOriginals.UseJumpPower
+                farmHumanoid.JumpPower = farmOriginals.JumpPower
+                farmHumanoid.JumpHeight = farmOriginals.JumpHeight
+            end)
+        end
+    end
+end
+
+local function startFarmFly()
+    if not farmHumanoid or not farmRoot or not farmRoot.Parent then return false end
+    if farmFlyVelocity and farmFlyVelocity.Parent == farmRoot then return true end
+    removeFarmFlyObjects()
+
+    local velocity = Instance.new("BodyVelocity")
+    velocity.Name = "Farm_FlyVelocity"
+    velocity.MaxForce = Vector3.new(1000000000, 1000000000, 1000000000)
+    velocity.P = 18000
+    velocity.Velocity = Vector3.new(0, 0, 0)
+    velocity.Parent = farmRoot
+
+    local gyro = Instance.new("BodyGyro")
+    gyro.Name = "Farm_FlyGyro"
+    gyro.MaxTorque = Vector3.new(1000000000, 1000000000, 1000000000)
+    gyro.P = 16000
+    gyro.D = 700
+    gyro.CFrame = farmRoot.CFrame
+    gyro.Parent = farmRoot
+
+    farmFlyVelocity = velocity
+    farmFlyGyro = gyro
+    if farmOriginals then
+        pcall(function() farmHumanoid.AutoRotate = false end)
     end
     return true
 end
 
-local function stopHydroControls(reason, smooth)
-    if not hydroMode and not hydroCar then return end
-    local car = hydroCar
-    hydroMode = nil
-    hydroGeneration += 1
-    local generation = hydroGeneration
-    safeCancel(hydroBounceThread)
-    hydroBounceThread = nil
-    safeCancel(hydroAnimationThread)
-    hydroAnimationThread = nil
+local function stopFarmFly()
+    removeFarmFlyObjects()
+end
 
-    if car and suspensionCar == car and hydroSprings then
-        if smooth then
-            hydroAnimationThread = task.spawn(function()
-                hydroTransition({FL = 0, FR = 0, RL = 0, RR = 0}, 0.62, generation, car, hydroSprings)
-                if generation == hydroGeneration then
-                    hydroCar = nil
-                    hydroSprings = nil
-                    hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
-                end
-            end)
+local function ensureFarmCharacter()
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not root or not root:IsA("BasePart") then return false end
+
+    if humanoid ~= farmHumanoid then
+        removeFarmFlyObjects()
+        detachFarmJumpBoost()
+        restoreFarmHumanoid()
+        farmHumanoid = humanoid
+        farmRoot = root
+        farmOriginals = {
+            WalkSpeed = humanoid.WalkSpeed,
+            UseJumpPower = humanoid.UseJumpPower,
+            JumpPower = humanoid.JumpPower,
+            JumpHeight = humanoid.JumpHeight,
+            AutoRotate = humanoid.AutoRotate,
+        }
+        applyFarmWalk()
+        applyFarmJump()
+        if farmFlyEnabled then startFarmFly() end
+    elseif root ~= farmRoot then
+        stopFarmFly()
+        farmRoot = root
+        if farmFlyEnabled then startFarmFly() end
+    end
+    return true
+end
+
+local function setFarmWalk(enabled)
+    farmWalkEnabled = enabled
+    if enabled and not ensureFarmCharacter() then
+        farmWalkEnabled = false
+        setFarmStatus("НЕ НАЙДЕН ПЕРСОНАЖ")
+    else
+        applyFarmWalk()
+        if not enabled and farmHumanoid and farmOriginals then
+            pcall(function() farmHumanoid.WalkSpeed = farmOriginals.WalkSpeed end)
+        end
+    end
+    farmRefreshButtons()
+end
+
+local function setFarmJump(enabled)
+    farmJumpEnabled = enabled
+    if enabled and not ensureFarmCharacter() then
+        farmJumpEnabled = false
+        setFarmStatus("НЕ НАЙДЕН ПЕРСОНАЖ")
+    else
+        applyFarmJump()
+    end
+    farmRefreshButtons()
+end
+
+local function setFarmFly(enabled)
+    farmFlyEnabled = enabled
+    if enabled then
+        if not ensureFarmCharacter() or not startFarmFly() then
+            farmFlyEnabled = false
+            setFarmStatus("FLY НЕ ЗАПУСТИЛСЯ")
         else
-            for _, wheelName in ipairs({"FL", "FR", "RL", "RR"}) do
-                local spring = hydroSprings[wheelName]
-                if spring then suspensionPulses[spring] = 0 end
-            end
-            applySuspensionSettings()
-            hydroCar = nil
-            hydroSprings = nil
-            hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
+            setFarmStatus("FLY ВКЛ • WASD / SPACE / CTRL")
         end
     else
-        hydroCar = nil
-        hydroSprings = nil
-        hydroCurrentPose = {FL = 0, FR = 0, RL = 0, RR = 0}
+        stopFarmFly()
     end
-    updateHydroButtons()
-    if reason then hydroStatus.Text = reason end
+    farmRefreshButtons()
 end
 
-local function toggleHydroMode(name)
-    if hydroMode == name then
-        stopHydroControls("РЕЖИМ ВЫКЛЮЧЕН", true)
-        return
+local function toggleFarmWalk()
+    setFarmWalk(not farmWalkEnabled)
+end
+local function toggleFarmJump()
+    setFarmJump(not farmJumpEnabled)
+end
+local function toggleFarmFly()
+    setFarmFly(not farmFlyEnabled)
+end
+
+local function stopFarmMovement()
+    farmWalkEnabled = false
+    farmJumpEnabled = false
+    farmFlyEnabled = false
+    stopFarmFly()
+    detachFarmJumpBoost()
+    restoreFarmHumanoid()
+    farmHumanoid = nil
+    farmRoot = nil
+    farmWaitingBind = nil
+    farmRefreshButtons()
+end
+
+-- Toggle chip: occupies the same place as the former HYDRO button.
+farmButton = Instance.new("TextButton")
+farmButton.Name = "FarmMenuToggle"
+farmButton.Size = UDim2.new(0, 46, 0, 35)
+farmButton.Position = UDim2.new(0, 20, 0.5, 43)
+farmButton.BackgroundColor3 = Color3.fromRGB(18, 30, 35)
+farmButton.Text = "FARM"
+farmButton.TextColor3 = Color3.fromRGB(85, 235, 170)
+farmButton.Font = Enum.Font.GothamBold
+farmButton.TextSize = 9
+farmButton.BorderSizePixel = 0
+farmButton.ZIndex = 25
+farmButton.Parent = ScreenGui
+Instance.new("UICorner", farmButton).CornerRadius = UDim.new(0, 8)
+local farmButtonStroke = Instance.new("UIStroke")
+farmButtonStroke.Color = Color3.fromRGB(30, 210, 145)
+farmButtonStroke.Transparency = 0.2
+farmButtonStroke.Thickness = 1
+farmButtonStroke.Parent = farmButton
+
+farmPanel = Instance.new("Frame")
+farmPanel.Name = "FarmMenuPanel"
+farmPanel.Size = UDim2.new(0, 246, 0, 390)
+farmPanel.Position = UDim2.new(0, 250, 0.5, -195)
+farmPanel.BackgroundColor3 = Color3.fromRGB(15, 21, 25)
+farmPanel.BorderSizePixel = 0
+farmPanel.Visible = false
+farmPanel.ZIndex = 25
+farmPanel.Parent = ScreenGui
+Instance.new("UICorner", farmPanel).CornerRadius = UDim.new(0, 10)
+local farmPanelStroke = Instance.new("UIStroke")
+farmPanelStroke.Color = Color3.fromRGB(30, 210, 145)
+farmPanelStroke.Transparency = 0.22
+farmPanelStroke.Thickness = 1
+farmPanelStroke.Parent = farmPanel
+
+local farmTitle = Instance.new("TextLabel")
+farmTitle.Size = UDim2.new(1, -48, 0, 23)
+farmTitle.Position = UDim2.new(0, 10, 0, 7)
+farmTitle.BackgroundTransparency = 1
+farmTitle.Text = "FARM MENU"
+farmTitle.TextColor3 = Color3.fromRGB(130, 245, 190)
+farmTitle.Font = Enum.Font.GothamBold
+farmTitle.TextSize = 13
+farmTitle.TextXAlignment = Enum.TextXAlignment.Left
+farmTitle.ZIndex = 26
+farmTitle.Parent = farmPanel
+
+local farmClose = Instance.new("TextButton")
+farmClose.Size = UDim2.new(0, 27, 0, 23)
+farmClose.Position = UDim2.new(1, -36, 0, 7)
+farmClose.BackgroundColor3 = Color3.fromRGB(55, 39, 39)
+farmClose.Text = "×"
+farmClose.TextColor3 = Color3.fromRGB(255, 225, 225)
+farmClose.Font = Enum.Font.GothamBold
+farmClose.TextSize = 17
+farmClose.BorderSizePixel = 0
+farmClose.ZIndex = 27
+farmClose.Parent = farmPanel
+Instance.new("UICorner", farmClose).CornerRadius = UDim.new(0, 5)
+
+farmStatus = Instance.new("TextLabel")
+farmStatus.Size = UDim2.new(1, -20, 0, 24)
+farmStatus.Position = UDim2.new(0, 10, 0, 35)
+farmStatus.BackgroundColor3 = Color3.fromRGB(25, 34, 38)
+farmStatus.Text = "ГОТОВ • F6 / F7 / F8"
+farmStatus.TextColor3 = Color3.fromRGB(205, 225, 215)
+farmStatus.Font = Enum.Font.GothamBold
+farmStatus.TextSize = 9
+farmStatus.BorderSizePixel = 0
+farmStatus.ZIndex = 26
+farmStatus.Parent = farmPanel
+Instance.new("UICorner", farmStatus).CornerRadius = UDim.new(0, 5)
+
+local function createFarmToggle(text, y)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 158, 0, 29)
+    button.Position = UDim2.new(0, 10, 0, y)
+    button.BackgroundColor3 = Color3.fromRGB(34, 46, 51)
+    button.Text = text
+    button.TextColor3 = Color3.fromRGB(225, 235, 235)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 9
+    button.BorderSizePixel = 0
+    button.ZIndex = 26
+    button.Parent = farmPanel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+    return button
+end
+
+local function createFarmBindButton(y, bindName)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 65, 0, 29)
+    button.Position = UDim2.new(1, -75, 0, y)
+    button.BackgroundColor3 = Color3.fromRGB(42, 55, 48)
+    button.Text = farmBindings[bindName].Name
+    button.TextColor3 = Color3.fromRGB(170, 245, 195)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 9
+    button.BorderSizePixel = 0
+    button.ZIndex = 26
+    button.Parent = farmPanel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+    button.MouseButton1Click:Connect(function()
+        farmWaitingBind = bindName
+        setFarmStatus("НАЖМИ НОВУЮ КЛАВИШУ")
+        farmUpdateBindLabels()
+    end)
+    return button
+end
+
+farmWalkButton = createFarmToggle("БЫСТРАЯ ХОДЬБА", 68)
+farmWalkBindButton = createFarmBindButton(68, "walk")
+farmJumpButton = createFarmToggle("ДЛИННЫЙ ПРЫЖОК", 103)
+farmJumpBindButton = createFarmBindButton(103, "jump")
+farmFlyButton = createFarmToggle("FLY", 138)
+farmFlyBindButton = createFarmBindButton(138, "fly")
+
+farmUiConnections[#farmUiConnections + 1] = farmWalkButton.MouseButton1Click:Connect(toggleFarmWalk)
+farmUiConnections[#farmUiConnections + 1] = farmJumpButton.MouseButton1Click:Connect(toggleFarmJump)
+farmUiConnections[#farmUiConnections + 1] = farmFlyButton.MouseButton1Click:Connect(toggleFarmFly)
+
+local function createFarmSlider(labelText, y, minimum, maximum, getter, setter)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -20, 0, 15)
+    label.Position = UDim2.new(0, 10, 0, y)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(205, 225, 215)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 9
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 26
+    label.Parent = farmPanel
+
+    local track = Instance.new("TextButton")
+    track.Name = labelText:gsub("%s+", "") .. "Slider"
+    track.Size = UDim2.new(1, -20, 0, 8)
+    track.Position = UDim2.new(0, 10, 0, y + 20)
+    track.BackgroundColor3 = Color3.fromRGB(55, 67, 62)
+    track.BorderSizePixel = 0
+    track.Text = ""
+    track.AutoButtonColor = false
+    track.ZIndex = 26
+    track.Parent = farmPanel
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    fill.BackgroundColor3 = Color3.fromRGB(30, 210, 145)
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 27
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.BackgroundColor3 = Color3.fromRGB(245, 250, 245)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 28
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function refresh()
+        local value = getter()
+        local alpha = math.clamp((value - minimum) / (maximum - minimum), 0, 1)
+        label.Text = string.format("%s: %d", labelText, math.floor(value + 0.5))
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
     end
 
-    local car = getVehicle()
-    local chassis = car and getChassis(car)
-    if not car or not chassis then
-        hydroPanel.Visible = true
-        hydroStatus.Text = "СЯДЬ НА ВОДИТЕЛЬСКОЕ МЕСТО"
-        return
+    local dragging = false
+    local function updateFromX(x)
+        local width = track.AbsoluteSize.X
+        if width <= 0 then return end
+        local alpha = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+        setter(minimum + alpha * (maximum - minimum))
+        refresh()
     end
-    if chassis.AssemblyLinearVelocity.Magnitude > 1.5 then
-        hydroPanel.Visible = true
-        hydroStatus.Text = "ОСТАНОВИСЬ ПЕРЕД ВКЛЮЧЕНИЕМ"
-        return
-    end
-    if hydroHasConflictingMode() then
-        hydroPanel.Visible = true
-        hydroStatus.Text = "ВЫКЛЮЧИ СТАРЫЕ РЕЖИМЫ"
-        return
+    local function beginDrag(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromX(input.Position.X)
+        end
     end
 
-    local springMap = getHydroSpringMap(car)
-    if not springMap then
-        hydroPanel.Visible = true
-        hydroStatus.Text = "НУЖНЫ 4 ПРУЖИНЫ FL/FR/RL/RR"
-        return
-    end
-
-    local target = HYDRO_POSES[name] and HYDRO_POSES[name].values
-    local isPatternMode = name == "BOUNCE" or name == "STREET_DANCE"
-        or name == "JACKHAMMER" or name == "CORNER_CRAWL"
-        or name == "CROSS_FIRE" or name == "FOUR_PUMP" or name == "SIDEWINDER"
-    if not target and not isPatternMode then return end
-
-    hydroGeneration += 1
-    local generation = hydroGeneration
-    safeCancel(hydroAnimationThread)
-    safeCancel(hydroBounceThread)
-    hydroAnimationThread = nil
-    hydroBounceThread = nil
-    hydroMode = name
-    hydroCar = car
-    hydroSprings = springMap
-    updateHydroButtons()
-
-    local jackUp = {FL = 0.62, FR = 0.62, RL = 0.62, RR = 0.62}
-    local jackDown = {FL = -0.44, FR = -0.44, RL = -0.44, RR = -0.44}
-    local neutral = {FL = 0, FR = 0, RL = 0, RR = 0}
-    local crossA = HYDRO_POSES.DIAGONAL.values
-    local crossB = {FL = -0.36, FR = 0.58, RL = 0.58, RR = -0.36}
-    local cornerFL = {FL = 0.65, FR = -0.38, RL = -0.38, RR = -0.38}
-    local cornerFR = {FL = -0.38, FR = 0.65, RL = -0.38, RR = -0.38}
-    local cornerRL = {FL = -0.38, FR = -0.38, RL = 0.65, RR = -0.38}
-    local cornerRR = {FL = -0.38, FR = -0.38, RL = -0.38, RR = 0.65}
-    local patterns = {
-        BOUNCE = {
-            poses = {HYDRO_POSES.NOSE_UP.values, HYDRO_POSES.REAR_UP.values},
-            duration = 0.72, pause = 0.34,
-        },
-        STREET_DANCE = {
-            poses = {
-                HYDRO_POSES.THREE_WHEEL.values,
-                HYDRO_POSES.LEFT_TILT.values,
-                HYDRO_POSES.DIAGONAL.values,
-                HYDRO_POSES.RIGHT_TILT.values,
-            },
-            duration = 0.78, pause = 0.32,
-        },
-        JACKHAMMER = {
-            poses = {jackUp, jackDown},
-            duration = 0.42, pause = 0.20,
-        },
-        CORNER_CRAWL = {
-            poses = {cornerFL, cornerFR, cornerRR, cornerRL},
-            duration = 0.58, pause = 0.18,
-        },
-        CROSS_FIRE = {
-            poses = {crossA, neutral, crossB, neutral},
-            duration = 0.66, pause = 0.22,
-        },
-        FOUR_PUMP = {
-            poses = {
-                {FL = 0.58, FR = 0.58, RL = 0.58, RR = 0.58},
-                {FL = -0.48, FR = -0.48, RL = -0.48, RR = -0.48},
-            },
-            duration = 0.72, pause = 0.28,
-        },
-        SIDEWINDER = {
-            poses = {
-                HYDRO_POSES.LEFT_TILT.values,
-                neutral,
-                HYDRO_POSES.RIGHT_TILT.values,
-                neutral,
-            },
-            duration = 0.70, pause = 0.22,
-        },
-    }
-
-    hydroAnimationThread = task.spawn(function()
-        local pattern = patterns[name]
-        local initialTarget = target or (pattern and pattern.poses[1]) or HYDRO_POSES.NOSE_UP.values
-        if not hydroTransition(initialTarget, 0.82, generation, car, springMap) then return end
-
-        if pattern then
-            hydroBounceThread = task.spawn(function()
-                local index = 0
-                while generation == hydroGeneration and hydroMode == name do
-                    index = (index % #pattern.poses) + 1
-                    if not hydroTransition(pattern.poses[index], pattern.duration, generation, car, springMap) then break end
-                    task.wait(pattern.pause)
-                end
-            end)
+    farmUiConnections[#farmUiConnections + 1] = track.InputBegan:Connect(beginDrag)
+    farmUiConnections[#farmUiConnections + 1] = knob.InputBegan:Connect(beginDrag)
+    farmUiConnections[#farmUiConnections + 1] = UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromX(input.Position.X)
         end
     end)
-end
-
-local hydroModeLayout = {
-    {"NOSE_UP", "NOSE UP", 10, 66},
-    {"REAR_UP", "REAR UP", 120, 66},
-    {"LEFT_TILT", "LEFT TILT", 10, 99},
-    {"RIGHT_TILT", "RIGHT TILT", 120, 99},
-    {"THREE_WHEEL", "3-WHEEL", 10, 132},
-    {"DIAGONAL", "DIAGONAL", 120, 132},
-    {"LOWRIDER", "LOWRIDER", 10, 165},
-    {"HIGH_RIDE", "HIGH RIDE", 120, 165},
-    {"CORNER_CRAWL", "CORNER CRAWL", 10, 264},
-    {"CROSS_FIRE", "CROSS FIRE", 120, 264},
-    {"FOUR_PUMP", "FOUR PUMP", 10, 297},
-    {"SIDEWINDER", "SIDEWINDER", 120, 297},
-}
-for _, entry in ipairs(hydroModeLayout) do
-    local name, label, x, y = entry[1], entry[2], entry[3], entry[4]
-    local button = createHydroModeButton(name, label, x, y, 102)
-    hydroUiConnections[#hydroUiConnections + 1] = button.MouseButton1Click:Connect(function()
-        toggleHydroMode(name)
+    farmUiConnections[#farmUiConnections + 1] = UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
     end)
+    refresh()
+    return refresh
 end
 
-local bounceButton = createHydroModeButton("BOUNCE", "HYDRO BOUNCE", 10, 198, 102)
-hydroUiConnections[#hydroUiConnections + 1] = bounceButton.MouseButton1Click:Connect(function()
-    toggleHydroMode("BOUNCE")
-end)
-
-local danceButton = createHydroModeButton("STREET_DANCE", "STREET DANCE", 10, 231, 102)
-hydroUiConnections[#hydroUiConnections + 1] = danceButton.MouseButton1Click:Connect(function()
-    toggleHydroMode("STREET_DANCE")
-end)
-
-local jackhammerButton = createHydroModeButton("JACKHAMMER", "JACKHAMMER", 120, 231, 102)
-hydroUiConnections[#hydroUiConnections + 1] = jackhammerButton.MouseButton1Click:Connect(function()
-    toggleHydroMode("JACKHAMMER")
-end)
-
-local resetHydroButton = Instance.new("TextButton")
-resetHydroButton.Size = UDim2.new(0, 102, 0, 27)
-resetHydroButton.Position = UDim2.new(0, 120, 0, 198)
-resetHydroButton.BackgroundColor3 = Color3.fromRGB(75, 58, 31)
-resetHydroButton.Text = "RESET"
-resetHydroButton.TextColor3 = Color3.fromRGB(255, 230, 180)
-resetHydroButton.Font = Enum.Font.GothamBold
-resetHydroButton.TextSize = 9
-resetHydroButton.BorderSizePixel = 0
-resetHydroButton.ZIndex = 26
-resetHydroButton.Parent = hydroPanel
-Instance.new("UICorner", resetHydroButton).CornerRadius = UDim.new(0, 6)
-hydroUiConnections[#hydroUiConnections + 1] = resetHydroButton.MouseButton1Click:Connect(function()
-    stopHydroControls("ПОДВЕСКА В НУЛЕ", true)
-end)
-
-local hydroPowerLabel = Instance.new("TextLabel")
-hydroPowerLabel.Size = UDim2.new(1, -20, 0, 15)
-hydroPowerLabel.Position = UDim2.new(0, 10, 0, 332)
-hydroPowerLabel.BackgroundTransparency = 1
-hydroPowerLabel.TextColor3 = Color3.fromRGB(205, 225, 226)
-hydroPowerLabel.Font = Enum.Font.GothamBold
-hydroPowerLabel.TextSize = 9
-hydroPowerLabel.TextXAlignment = Enum.TextXAlignment.Left
-hydroPowerLabel.ZIndex = 26
-hydroPowerLabel.Parent = hydroPanel
-
-local hydroPowerTrack = Instance.new("TextButton")
-hydroPowerTrack.Name = "HydroPowerSlider"
-hydroPowerTrack.Size = UDim2.new(1, -20, 0, 8)
-hydroPowerTrack.Position = UDim2.new(0, 10, 0, 353)
-hydroPowerTrack.BackgroundColor3 = Color3.fromRGB(55, 67, 72)
-hydroPowerTrack.BorderSizePixel = 0
-hydroPowerTrack.Text = ""
-hydroPowerTrack.AutoButtonColor = false
-hydroPowerTrack.ZIndex = 26
-hydroPowerTrack.Parent = hydroPanel
-Instance.new("UICorner", hydroPowerTrack).CornerRadius = UDim.new(1, 0)
-
-local hydroPowerFill = Instance.new("Frame")
-hydroPowerFill.BackgroundColor3 = Color3.fromRGB(0, 205, 215)
-hydroPowerFill.BorderSizePixel = 0
-hydroPowerFill.ZIndex = 27
-hydroPowerFill.Parent = hydroPowerTrack
-Instance.new("UICorner", hydroPowerFill).CornerRadius = UDim.new(1, 0)
-
-local hydroPowerKnob = Instance.new("Frame")
-hydroPowerKnob.Size = UDim2.new(0, 14, 0, 14)
-hydroPowerKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-hydroPowerKnob.BackgroundColor3 = Color3.fromRGB(245, 250, 250)
-hydroPowerKnob.BorderSizePixel = 0
-hydroPowerKnob.ZIndex = 28
-hydroPowerKnob.Parent = hydroPowerTrack
-Instance.new("UICorner", hydroPowerKnob).CornerRadius = UDim.new(1, 0)
-
-local function refreshHydroPowerUI()
-    local alpha = math.clamp((hydroPower - 0.75) / 0.75, 0, 1)
-    hydroPowerFill.Size = UDim2.new(alpha, 0, 1, 0)
-    hydroPowerKnob.Position = UDim2.new(alpha, 0, 0.5, 0)
-    hydroPowerLabel.Text = "HYDRO POWER: " .. tostring(math.floor(hydroPower * 100 + 0.5)) .. "%"
-end
-refreshHydroPowerUI()
-
-local hydroPowerDragging = false
-local function setHydroPowerFromX(x)
-    local width = hydroPowerTrack.AbsoluteSize.X
-    if width <= 0 then return end
-    local alpha = math.clamp((x - hydroPowerTrack.AbsolutePosition.X) / width, 0, 1)
-    hydroPower = 0.75 + alpha * 0.75
-    refreshHydroPowerUI()
-end
-
-local function beginHydroPowerDrag(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        hydroPowerDragging = true
-        setHydroPowerFromX(input.Position.X)
+local refreshFarmWalkSlider = createFarmSlider(
+    "СКОРОСТЬ", 179, 16, 120,
+    function() return farmWalkSpeed end,
+    function(value)
+        farmWalkSpeed = math.floor(value + 0.5)
+        applyFarmWalk()
     end
-end
-
-hydroUiConnections[#hydroUiConnections + 1] = hydroPowerTrack.InputBegan:Connect(beginHydroPowerDrag)
-hydroUiConnections[#hydroUiConnections + 1] = hydroPowerKnob.InputBegan:Connect(beginHydroPowerDrag)
-hydroUiConnections[#hydroUiConnections + 1] = UIS.InputChanged:Connect(function(input)
-    if hydroPowerDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        setHydroPowerFromX(input.Position.X)
+)
+local refreshFarmJumpSlider = createFarmSlider(
+    "СИЛА ПРЫЖКА", 229, 50, 180,
+    function() return farmJumpPower end,
+    function(value)
+        farmJumpPower = math.floor(value + 0.5)
+        applyFarmJump()
     end
-end)
-hydroUiConnections[#hydroUiConnections + 1] = UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        hydroPowerDragging = false
-    end
+)
+local refreshFarmFlySlider = createFarmSlider(
+    "СКОРОСТЬ ПОЛЁТА", 279, 20, 160,
+    function() return farmFlySpeed end,
+    function(value) farmFlySpeed = math.floor(value + 0.5) end
+)
+
+local farmReset = Instance.new("TextButton")
+farmReset.Size = UDim2.new(1, -20, 0, 27)
+farmReset.Position = UDim2.new(0, 10, 0, 331)
+farmReset.BackgroundColor3 = Color3.fromRGB(65, 55, 33)
+farmReset.Text = "СБРОСИТЬ РЕЖИМЫ И НАСТРОЙКИ"
+farmReset.TextColor3 = Color3.fromRGB(255, 230, 185)
+farmReset.Font = Enum.Font.GothamBold
+farmReset.TextSize = 8
+farmReset.BorderSizePixel = 0
+farmReset.ZIndex = 26
+farmReset.Parent = farmPanel
+Instance.new("UICorner", farmReset).CornerRadius = UDim.new(0, 6)
+farmUiConnections[#farmUiConnections + 1] = farmReset.MouseButton1Click:Connect(function()
+    setFarmWalk(false)
+    setFarmJump(false)
+    setFarmFly(false)
+    farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
+    refreshFarmWalkSlider()
+    refreshFarmJumpSlider()
+    refreshFarmFlySlider()
+    setFarmStatus("НАСТРОЙКИ СБРОШЕНЫ")
 end)
 
-local hydroHint = Instance.new("TextLabel")
-hydroHint.Size = UDim2.new(1, -20, 0, 18)
-hydroHint.Position = UDim2.new(0, 10, 0, 373)
-hydroHint.BackgroundTransparency = 1
-hydroHint.Text = "СТОЯ • POWER 75–150% • RESET ДЛЯ СБРОСА"
-hydroHint.TextColor3 = Color3.fromRGB(125, 145, 150)
-hydroHint.Font = Enum.Font.Gotham
-hydroHint.TextSize = 7
-hydroHint.ZIndex = 26
-hydroHint.Parent = hydroPanel
+local farmHint = Instance.new("TextLabel")
+farmHint.Size = UDim2.new(1, -20, 0, 19)
+farmHint.Position = UDim2.new(0, 10, 0, 365)
+farmHint.BackgroundTransparency = 1
+farmHint.Text = "FLY: WASD • SPACE ВВЕРХ • CTRL ВНИЗ"
+farmHint.TextColor3 = Color3.fromRGB(125, 155, 140)
+farmHint.Font = Enum.Font.Gotham
+farmHint.TextSize = 8
+farmHint.TextXAlignment = Enum.TextXAlignment.Center
+farmHint.ZIndex = 26
+farmHint.Parent = farmPanel
 
-hydroUiConnections[#hydroUiConnections + 1] = hydroButton.MouseButton1Click:Connect(function()
-    hydroPanel.Visible = not hydroPanel.Visible
-    hydroButton.Text = hydroPanel.Visible and "HIDE" or "HYDRO"
+farmUiConnections[#farmUiConnections + 1] = farmButton.MouseButton1Click:Connect(function()
+    farmPanel.Visible = not farmPanel.Visible
+    farmButton.Text = farmPanel.Visible and "HIDE" or "FARM"
 end)
-hydroUiConnections[#hydroUiConnections + 1] = hydroClose.MouseButton1Click:Connect(function()
-    hydroPanel.Visible = false
-    hydroButton.Text = "HYDRO"
+farmUiConnections[#farmUiConnections + 1] = farmClose.MouseButton1Click:Connect(function()
+    farmPanel.Visible = false
+    farmButton.Text = "FARM"
 end)
 
-hydroHeartbeatConnection = RunService.Heartbeat:Connect(function()
-    if not hydroMode or not hydroCar then return end
-    local activeCar = getVehicle()
-    local chassis = activeCar and getChassis(activeCar)
-    if activeCar ~= hydroCar or not chassis then
-        stopHydroControls("МАШИНА СМЕНИЛАСЬ", false)
+farmUiConnections[#farmUiConnections + 1] = UIS.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+    if farmWaitingBind then
+        if input.KeyCode ~= Enum.KeyCode.Unknown then
+            farmBindings[farmWaitingBind] = input.KeyCode
+            farmWaitingBind = nil
+            farmUpdateBindLabels()
+            setFarmStatus("КЛАВИША НАЗНАЧЕНА")
+        end
         return
     end
-    if chassis.AssemblyLinearVelocity.Magnitude > 1.5 or hydroHasConflictingMode() then
-        stopHydroControls("АВТОСБРОС • МАШИНА ДВИЖЕТСЯ / ДРУГОЙ РЕЖИМ", true)
+    if gameProcessed then return end
+
+    if input.KeyCode == farmBindings.walk then
+        toggleFarmWalk()
+    elseif input.KeyCode == farmBindings.jump then
+        toggleFarmJump()
+    elseif input.KeyCode == farmBindings.fly then
+        toggleFarmFly()
     end
 end)
+
+farmHeartbeatConnection = RunService.Heartbeat:Connect(function()
+    if farmWalkEnabled or farmJumpEnabled or farmFlyEnabled then
+        if not ensureFarmCharacter() then return end
+        if farmWalkEnabled then
+            pcall(function() farmHumanoid.WalkSpeed = farmWalkSpeed end)
+        end
+        if farmJumpEnabled then
+            pcall(function()
+                farmHumanoid.UseJumpPower = true
+                farmHumanoid.JumpPower = farmJumpPower
+            end)
+        end
+    end
+
+    if farmFlyEnabled and farmFlyVelocity and farmFlyGyro and farmRoot and farmRoot.Parent then
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+
+        local direction = Vector3.new(0, 0, 0)
+        if UIS:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.new(0, 1, 0) end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.new(0, 1, 0) end
+
+        if direction.Magnitude > 1 then direction = direction.Unit end
+        farmFlyVelocity.Velocity = direction * farmFlySpeed
+        farmFlyGyro.CFrame = CFrame.lookAt(
+            farmRoot.Position,
+            farmRoot.Position + camera.CFrame.LookVector
+        )
+    end
+end)
+
+farmRefreshButtons()
+farmUpdateBindLabels()
 
 -- 7. ЗАВЕРШЕНИЕ И ОЧИСТКА
 -- ==========================================
@@ -1992,15 +2072,15 @@ local function shutdown(removeGui)
     if shuttingDown then return end
     shuttingDown = true
 
-    if hydroMode then stopHydroControls("СКРИПТ ОСТАНОВЛЕН", false) end
-    if hydroHeartbeatConnection then
-        pcall(function() hydroHeartbeatConnection:Disconnect() end)
-        hydroHeartbeatConnection = nil
+    stopFarmMovement()
+    if farmHeartbeatConnection then
+        pcall(function() farmHeartbeatConnection:Disconnect() end)
+        farmHeartbeatConnection = nil
     end
-    for _, connection in ipairs(hydroUiConnections) do
+    for _, connection in ipairs(farmUiConnections) do
         pcall(function() connection:Disconnect() end)
     end
-    table.clear(hydroUiConnections)
+    table.clear(farmUiConnections)
 
     stopHydra()
     stopSway()
