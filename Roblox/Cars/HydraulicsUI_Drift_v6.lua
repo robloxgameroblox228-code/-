@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-MOVE2"
+local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-IMPULSE1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1478,6 +1478,12 @@ local farmWalkBindButton, farmJumpBindButton, farmFlyBindButton
 local farmWalkEnabled, farmJumpEnabled, farmFlyEnabled = false, false, false
 local farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
 local farmJumpBoost = 42
+local farmImpulseAccumulator = 0
+local FARM_PUSH_INTERVAL = 0.10
+local FARM_PUSH_GAIN = 0.18
+local FARM_PUSH_MAX_DELTA_V = 4.5
+local FARM_PUSH_BACK_OFFSET = 0.65
+local FARM_PUSH_DOWN_OFFSET = 0.35
 local farmBindings = {
     walk = Enum.KeyCode.F6,
     jump = Enum.KeyCode.F7,
@@ -1504,7 +1510,7 @@ local function farmRefreshButtons()
             or Color3.fromRGB(34, 46, 51)
         button.TextColor3 = Color3.fromRGB(235, 245, 245)
     end
-    paint(farmWalkButton, "БЫСТРАЯ ХОДЬБА", farmWalkEnabled)
+    paint(farmWalkButton, "ТОЛЧКИ СЗАДИ", farmWalkEnabled)
     paint(farmJumpButton, "ДЛИННЫЙ ПРЫЖОК", farmJumpEnabled)
     paint(farmFlyButton, "FLY", farmFlyEnabled)
 end
@@ -1559,8 +1565,11 @@ local function detachFarmJumpBoost()
 end
 
 local function applyFarmWalk()
-    if farmHumanoid and farmHumanoid.Parent and farmWalkEnabled then
-        pcall(function() farmHumanoid.WalkSpeed = farmWalkSpeed end)
+    -- Impulse mode intentionally keeps the character's normal WalkSpeed.
+    if farmHumanoid and farmHumanoid.Parent and farmOriginals then
+        pcall(function()
+            farmHumanoid.WalkSpeed = farmOriginals.WalkSpeed
+        end)
     end
 end
 
@@ -1673,6 +1682,7 @@ end
 
 local function setFarmWalk(enabled)
     farmWalkEnabled = enabled
+    farmImpulseAccumulator = 0
     if enabled and not ensureFarmCharacter() then
         farmWalkEnabled = false
         setFarmStatus("НЕ НАЙДЕН ПЕРСОНАЖ")
@@ -1721,10 +1731,57 @@ local function toggleFarmFly()
     setFarmFly(not farmFlyEnabled)
 end
 
+-- Repeated forward impulses are applied behind and slightly below the root.
+-- The target slider controls the desired horizontal speed; Humanoid.WalkSpeed stays stock.
+local function applyFarmWalkImpulse(deltaTime)
+    if not farmWalkEnabled or not farmHumanoid or not farmRoot then return end
+    if not farmHumanoid.Parent or not farmRoot.Parent then return end
+
+    farmImpulseAccumulator += deltaTime
+    if farmImpulseAccumulator < FARM_PUSH_INTERVAL then return end
+    farmImpulseAccumulator = 0
+
+    if farmHumanoid.Health <= 0 or farmHumanoid.FloorMaterial == Enum.Material.Air then
+        return
+    end
+
+    local moveDirection = farmHumanoid.MoveDirection
+    local direction = Vector3.new(moveDirection.X, 0, moveDirection.Z)
+    if direction.Magnitude < 0.1 then return end
+    direction = direction.Unit
+
+    local velocity = farmRoot.AssemblyLinearVelocity
+    local horizontalVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+    local currentForwardSpeed = horizontalVelocity:Dot(direction)
+    local targetSpeed = math.clamp(farmWalkSpeed, 16, 120)
+    local speedDifference = targetSpeed - currentForwardSpeed
+
+    if speedDifference <= 0.15 then return end
+
+    local deltaVelocity = math.min(
+        speedDifference * FARM_PUSH_GAIN,
+        FARM_PUSH_MAX_DELTA_V
+    )
+    if deltaVelocity <= 0 then return end
+
+    local mass = farmRoot.AssemblyMass
+    if not mass or mass <= 0 then return end
+
+    local impulse = direction * (mass * deltaVelocity)
+    local pushPosition = farmRoot.Position
+        - direction * FARM_PUSH_BACK_OFFSET
+        - Vector3.new(0, FARM_PUSH_DOWN_OFFSET, 0)
+
+    pcall(function()
+        farmRoot:ApplyImpulseAtPosition(impulse, pushPosition)
+    end)
+end
+
 local function stopFarmMovement()
     farmWalkEnabled = false
     farmJumpEnabled = false
     farmFlyEnabled = false
+    farmImpulseAccumulator = 0
     stopFarmFly()
     detachFarmJumpBoost()
     restoreFarmHumanoid()
@@ -1845,7 +1902,7 @@ local function createFarmBindButton(y, bindName)
     return button
 end
 
-farmWalkButton = createFarmToggle("БЫСТРАЯ ХОДЬБА", 68)
+farmWalkButton = createFarmToggle("ТОЛЧКИ СЗАДИ", 68)
 farmWalkBindButton = createFarmBindButton(68, "walk")
 farmJumpButton = createFarmToggle("ДЛИННЫЙ ПРЫЖОК", 103)
 farmJumpBindButton = createFarmBindButton(103, "jump")
@@ -1939,7 +1996,7 @@ local function createFarmSlider(labelText, y, minimum, maximum, getter, setter)
 end
 
 local refreshFarmWalkSlider = createFarmSlider(
-    "СКОРОСТЬ", 179, 16, 120,
+    "ЦЕЛЬ СКОРОСТИ", 179, 16, 120,
     function() return farmWalkSpeed end,
     function(value)
         farmWalkSpeed = math.floor(value + 0.5)
@@ -2031,7 +2088,7 @@ farmHeartbeatConnection = RunService.Heartbeat:Connect(function()
     if farmWalkEnabled or farmJumpEnabled or farmFlyEnabled then
         if not ensureFarmCharacter() then return end
         if farmWalkEnabled then
-            pcall(function() farmHumanoid.WalkSpeed = farmWalkSpeed end)
+            applyFarmWalkImpulse(deltaTime)
         end
         if farmJumpEnabled then
             pcall(function()
