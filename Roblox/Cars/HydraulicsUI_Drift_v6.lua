@@ -1474,6 +1474,7 @@ local farmUiConnections = {}
 local farmHeartbeatConnection = nil
 local farmButton, farmPanel, farmStatus
 local farmWalkButton, farmJumpButton, farmFlyButton
+local farmWalkBindButton, farmJumpBindButton, farmFlyBindButton
 local farmWalkEnabled, farmJumpEnabled, farmFlyEnabled = false, false, false
 local farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
 local farmJumpBoost = 42
@@ -1836,7 +1837,7 @@ local function createFarmBindButton(y, bindName)
     button.ZIndex = 26
     button.Parent = farmPanel
     Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
-    button.MouseButton1Click:Connect(function()
+    farmUiConnections[#farmUiConnections + 1] = button.MouseButton1Click:Connect(function()
         farmWaitingBind = bindName
         setFarmStatus("НАЖМИ НОВУЮ КЛАВИШУ")
         farmUpdateBindLabels()
