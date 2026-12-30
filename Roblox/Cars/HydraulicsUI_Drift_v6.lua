@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-MENU1"
+local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-MOVE2"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -1468,127 +1468,273 @@ end)
 -- ==========================================
 
 -- ==========================================
--- FARM MENU: passive session timer and earnings tracker.
--- This panel does not modify character movement, physics, or server-owned money.
+-- FARM MENU: replaces only the former second (Hydro Controls) panel.
+-- The original first suspension/drift menu above this section is left intact.
 local farmUiConnections = {}
 local farmHeartbeatConnection = nil
 local farmButton, farmPanel, farmStatus
-local farmTimerLabel, farmIncomeLabel, farmRateLabel
-local farmStartBalanceBox, farmCurrentBalanceBox
-local farmTimerRunning = false
-local farmElapsedBeforeStart = 0
-local farmTimerStartedAt = 0
-local farmHeartbeatAccumulator = 0
+local farmWalkButton, farmJumpButton, farmFlyButton
+local farmWalkBindButton, farmJumpBindButton, farmFlyBindButton
+local farmWalkEnabled, farmJumpEnabled, farmFlyEnabled = false, false, false
+local farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
+local farmJumpBoost = 42
+local farmBindings = {
+    walk = Enum.KeyCode.F6,
+    jump = Enum.KeyCode.F7,
+    fly = Enum.KeyCode.F8,
+}
+local farmWaitingBind = nil
+local farmHumanoid, farmRoot = nil, nil
+local farmOriginals = nil
+local farmFlyVelocity, farmFlyGyro = nil, nil
+local farmJumpConnection = nil
 
-local function farmElapsed()
-    if farmTimerRunning then
-        return farmElapsedBeforeStart + math.max(0, os.clock() - farmTimerStartedAt)
-    end
-    return farmElapsedBeforeStart
-end
-
-local function farmFormatTime(seconds)
-    seconds = math.max(0, math.floor(seconds))
-    local hours = math.floor(seconds / 3600)
-    local minutes = math.floor((seconds % 3600) / 60)
-    local secs = seconds % 60
-    return string.format("%02d:%02d:%02d", hours, minutes, secs)
-end
-
-local function farmReadBalance(box)
-    local raw = box and tostring(box.Text or "") or ""
-    raw = raw:gsub("[%s₽,]", "")
-    return tonumber(raw) or 0
-end
-
-local function farmRefreshStats()
-    local elapsed = farmElapsed()
-    local startBalance = farmReadBalance(farmStartBalanceBox)
-    local currentBalance = farmReadBalance(farmCurrentBalanceBox)
-    local earned = currentBalance - startBalance
-    local perHour = elapsed > 0 and (earned * 3600 / elapsed) or 0
-
-    if farmTimerLabel then
-        farmTimerLabel.Text = "ВРЕМЯ: " .. farmFormatTime(elapsed)
-    end
-    if farmIncomeLabel then
-        farmIncomeLabel.Text = string.format("ЗАРАБОТАНО: %s ₽", string.format("%.0f", earned))
-    end
-    if farmRateLabel then
-        farmRateLabel.Text = string.format("СРЕДНЕЕ В ЧАС: %.0f ₽", perHour)
-    end
-end
-
-local function farmSetStatus(message)
+local function setFarmStatus(message)
     if farmStatus and farmStatus.Parent then
         farmStatus.Text = message
     end
 end
 
-local function farmAddButton(parent, text, x, y, width, callback, color)
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.new(0, width, 0, 27)
-    button.Position = UDim2.new(0, x, 0, y)
-    button.BackgroundColor3 = color or Color3.fromRGB(34, 52, 48)
-    button.Text = text
-    button.TextColor3 = Color3.fromRGB(230, 245, 235)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 9
-    button.BorderSizePixel = 0
-    button.ZIndex = 26
-    button.Parent = parent
-    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
-    farmUiConnections[#farmUiConnections + 1] = button.MouseButton1Click:Connect(callback)
-    return button
-end
-
-local function farmMakeBalanceBox(name, placeholder, y)
-    local box = Instance.new("TextBox")
-    box.Name = name
-    box.Size = UDim2.new(1, -20, 0, 27)
-    box.Position = UDim2.new(0, 10, 0, y)
-    box.BackgroundColor3 = Color3.fromRGB(31, 42, 44)
-    box.TextColor3 = Color3.fromRGB(240, 248, 242)
-    box.PlaceholderColor3 = Color3.fromRGB(135, 155, 145)
-    box.PlaceholderText = placeholder
-    box.Text = "0"
-    box.ClearTextOnFocus = false
-    box.Font = Enum.Font.Gotham
-    box.TextSize = 11
-    box.TextXAlignment = Enum.TextXAlignment.Left
-    box.BorderSizePixel = 0
-    box.ZIndex = 26
-    box.Parent = farmPanel
-    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
-    return box
-end
-
-local function farmPauseTimer()
-    if farmTimerRunning then
-        farmElapsedBeforeStart = farmElapsed()
-        farmTimerRunning = false
-        farmSetStatus("ТАЙМЕР НА ПАУЗЕ")
+local function farmRefreshButtons()
+    local function paint(button, label, enabled)
+        if not button then return end
+        button.Text = label .. (enabled and "  •  ВКЛ" or "  •  ВЫКЛ")
+        button.BackgroundColor3 = enabled
+            and Color3.fromRGB(0, 115, 126)
+            or Color3.fromRGB(34, 46, 51)
+        button.TextColor3 = Color3.fromRGB(235, 245, 245)
     end
-    farmRefreshStats()
+    paint(farmWalkButton, "БЫСТРАЯ ХОДЬБА", farmWalkEnabled)
+    paint(farmJumpButton, "ДЛИННЫЙ ПРЫЖОК", farmJumpEnabled)
+    paint(farmFlyButton, "FLY", farmFlyEnabled)
 end
 
-local function farmStartTimer()
-    if not farmTimerRunning then
-        farmTimerStartedAt = os.clock()
-        farmTimerRunning = true
-        farmSetStatus("СЕССИЯ ИДЁТ • ДАННЫЕ ЛОКАЛЬНЫЕ")
+local function farmUpdateBindLabels()
+    if not farmPanel then return end
+    for _, item in ipairs({
+        {name = "walk", button = farmWalkBindButton},
+        {name = "jump", button = farmJumpBindButton},
+        {name = "fly", button = farmFlyBindButton},
+    }) do
+        if item.button then
+            item.button.Text = farmWaitingBind == item.name
+                and "НАЖМИ..."
+                or farmBindings[item.name].Name
+        end
     end
-    farmRefreshStats()
 end
 
-local function farmResetTimer()
-    farmTimerRunning = false
-    farmElapsedBeforeStart = 0
-    farmTimerStartedAt = 0
-    farmSetStatus("ТАЙМЕР СБРОШЕН")
-    farmRefreshStats()
+local function restoreFarmHumanoid()
+    if farmHumanoid and farmOriginals then
+        pcall(function()
+            farmHumanoid.WalkSpeed = farmOriginals.WalkSpeed
+            farmHumanoid.UseJumpPower = farmOriginals.UseJumpPower
+            farmHumanoid.JumpPower = farmOriginals.JumpPower
+            farmHumanoid.JumpHeight = farmOriginals.JumpHeight
+            farmHumanoid.AutoRotate = farmOriginals.AutoRotate
+        end)
+    end
+    farmOriginals = nil
 end
 
+local function removeFarmFlyObjects()
+    if farmFlyVelocity then
+        pcall(function() farmFlyVelocity:Destroy() end)
+        farmFlyVelocity = nil
+    end
+    if farmFlyGyro then
+        pcall(function() farmFlyGyro:Destroy() end)
+        farmFlyGyro = nil
+    end
+    if farmHumanoid and farmOriginals then
+        pcall(function() farmHumanoid.AutoRotate = farmOriginals.AutoRotate end)
+    end
+end
+
+local function detachFarmJumpBoost()
+    if farmJumpConnection then
+        pcall(function() farmJumpConnection:Disconnect() end)
+        farmJumpConnection = nil
+    end
+end
+
+local function applyFarmWalk()
+    if farmHumanoid and farmHumanoid.Parent and farmWalkEnabled then
+        pcall(function() farmHumanoid.WalkSpeed = farmWalkSpeed end)
+    end
+end
+
+local function applyFarmJump()
+    if not farmHumanoid or not farmHumanoid.Parent then return end
+    if farmJumpEnabled then
+        pcall(function()
+            farmHumanoid.UseJumpPower = true
+            farmHumanoid.JumpPower = farmJumpPower
+        end)
+        if not farmJumpConnection then
+            farmJumpConnection = farmHumanoid.Jumping:Connect(function(active)
+                if not active or not farmJumpEnabled then return end
+                local root = farmRoot
+                if not root or not root.Parent then return end
+                task.defer(function()
+                    if not farmJumpEnabled or farmRoot ~= root or not root.Parent then return end
+                    local camera = workspace.CurrentCamera
+                    local forward = camera and camera.CFrame.LookVector or root.CFrame.LookVector
+                    local flat = Vector3.new(forward.X, 0, forward.Z)
+                    if flat.Magnitude < 0.05 then
+                        local look = root.CFrame.LookVector
+                        flat = Vector3.new(look.X, 0, look.Z)
+                    end
+                    if flat.Magnitude > 0.05 then
+                        local velocity = root.AssemblyLinearVelocity
+                        local push = flat.Unit * farmJumpBoost
+                        root.AssemblyLinearVelocity = Vector3.new(
+                            velocity.X + push.X,
+                            math.max(velocity.Y, farmJumpPower * 0.42),
+                            velocity.Z + push.Z
+                        )
+                    end
+                end)
+            end)
+        end
+    else
+        detachFarmJumpBoost()
+        if farmOriginals then
+            pcall(function()
+                farmHumanoid.UseJumpPower = farmOriginals.UseJumpPower
+                farmHumanoid.JumpPower = farmOriginals.JumpPower
+                farmHumanoid.JumpHeight = farmOriginals.JumpHeight
+            end)
+        end
+    end
+end
+
+local function startFarmFly()
+    if not farmHumanoid or not farmRoot or not farmRoot.Parent then return false end
+    if farmFlyVelocity and farmFlyVelocity.Parent == farmRoot then return true end
+    removeFarmFlyObjects()
+
+    local velocity = Instance.new("BodyVelocity")
+    velocity.Name = "Farm_FlyVelocity"
+    velocity.MaxForce = Vector3.new(1000000000, 1000000000, 1000000000)
+    velocity.P = 18000
+    velocity.Velocity = Vector3.new(0, 0, 0)
+    velocity.Parent = farmRoot
+
+    local gyro = Instance.new("BodyGyro")
+    gyro.Name = "Farm_FlyGyro"
+    gyro.MaxTorque = Vector3.new(1000000000, 1000000000, 1000000000)
+    gyro.P = 16000
+    gyro.D = 700
+    gyro.CFrame = farmRoot.CFrame
+    gyro.Parent = farmRoot
+
+    farmFlyVelocity = velocity
+    farmFlyGyro = gyro
+    if farmOriginals then
+        pcall(function() farmHumanoid.AutoRotate = false end)
+    end
+    return true
+end
+
+local function stopFarmFly()
+    removeFarmFlyObjects()
+end
+
+local function ensureFarmCharacter()
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not root or not root:IsA("BasePart") then return false end
+
+    if humanoid ~= farmHumanoid then
+        removeFarmFlyObjects()
+        detachFarmJumpBoost()
+        restoreFarmHumanoid()
+        farmHumanoid = humanoid
+        farmRoot = root
+        farmOriginals = {
+            WalkSpeed = humanoid.WalkSpeed,
+            UseJumpPower = humanoid.UseJumpPower,
+            JumpPower = humanoid.JumpPower,
+            JumpHeight = humanoid.JumpHeight,
+            AutoRotate = humanoid.AutoRotate,
+        }
+        applyFarmWalk()
+        applyFarmJump()
+        if farmFlyEnabled then startFarmFly() end
+    elseif root ~= farmRoot then
+        stopFarmFly()
+        farmRoot = root
+        if farmFlyEnabled then startFarmFly() end
+    end
+    return true
+end
+
+local function setFarmWalk(enabled)
+    farmWalkEnabled = enabled
+    if enabled and not ensureFarmCharacter() then
+        farmWalkEnabled = false
+        setFarmStatus("НЕ НАЙДЕН ПЕРСОНАЖ")
+    else
+        applyFarmWalk()
+        if not enabled and farmHumanoid and farmOriginals then
+            pcall(function() farmHumanoid.WalkSpeed = farmOriginals.WalkSpeed end)
+        end
+    end
+    farmRefreshButtons()
+end
+
+local function setFarmJump(enabled)
+    farmJumpEnabled = enabled
+    if enabled and not ensureFarmCharacter() then
+        farmJumpEnabled = false
+        setFarmStatus("НЕ НАЙДЕН ПЕРСОНАЖ")
+    else
+        applyFarmJump()
+    end
+    farmRefreshButtons()
+end
+
+local function setFarmFly(enabled)
+    farmFlyEnabled = enabled
+    if enabled then
+        if not ensureFarmCharacter() or not startFarmFly() then
+            farmFlyEnabled = false
+            setFarmStatus("FLY НЕ ЗАПУСТИЛСЯ")
+        else
+            setFarmStatus("FLY ВКЛ • WASD / SPACE / CTRL")
+        end
+    else
+        stopFarmFly()
+    end
+    farmRefreshButtons()
+end
+
+local function toggleFarmWalk()
+    setFarmWalk(not farmWalkEnabled)
+end
+local function toggleFarmJump()
+    setFarmJump(not farmJumpEnabled)
+end
+local function toggleFarmFly()
+    setFarmFly(not farmFlyEnabled)
+end
+
+local function stopFarmMovement()
+    farmWalkEnabled = false
+    farmJumpEnabled = false
+    farmFlyEnabled = false
+    stopFarmFly()
+    detachFarmJumpBoost()
+    restoreFarmHumanoid()
+    farmHumanoid = nil
+    farmRoot = nil
+    farmWaitingBind = nil
+    farmRefreshButtons()
+end
+
+-- Toggle chip: occupies the same place as the former HYDRO button.
 farmButton = Instance.new("TextButton")
 farmButton.Name = "FarmMenuToggle"
 farmButton.Size = UDim2.new(0, 46, 0, 35)
@@ -1628,7 +1774,7 @@ local farmTitle = Instance.new("TextLabel")
 farmTitle.Size = UDim2.new(1, -48, 0, 23)
 farmTitle.Position = UDim2.new(0, 10, 0, 7)
 farmTitle.BackgroundTransparency = 1
-farmTitle.Text = "FARM TRACKER"
+farmTitle.Text = "FARM MENU"
 farmTitle.TextColor3 = Color3.fromRGB(130, 245, 190)
 farmTitle.Font = Enum.Font.GothamBold
 farmTitle.TextSize = 13
@@ -1653,7 +1799,7 @@ farmStatus = Instance.new("TextLabel")
 farmStatus.Size = UDim2.new(1, -20, 0, 24)
 farmStatus.Position = UDim2.new(0, 10, 0, 35)
 farmStatus.BackgroundColor3 = Color3.fromRGB(25, 34, 38)
-farmStatus.Text = "ГОТОВ • ВВЕДИ БАЛАНСЫ"
+farmStatus.Text = "ГОТОВ • F6 / F7 / F8"
 farmStatus.TextColor3 = Color3.fromRGB(205, 225, 215)
 farmStatus.Font = Enum.Font.GothamBold
 farmStatus.TextSize = 9
@@ -1662,93 +1808,190 @@ farmStatus.ZIndex = 26
 farmStatus.Parent = farmPanel
 Instance.new("UICorner", farmStatus).CornerRadius = UDim.new(0, 5)
 
-farmTimerLabel = Instance.new("TextLabel")
-farmTimerLabel.Size = UDim2.new(1, -20, 0, 25)
-farmTimerLabel.Position = UDim2.new(0, 10, 0, 68)
-farmTimerLabel.BackgroundTransparency = 1
-farmTimerLabel.Text = "ВРЕМЯ: 00:00:00"
-farmTimerLabel.TextColor3 = Color3.fromRGB(240, 248, 242)
-farmTimerLabel.Font = Enum.Font.GothamBold
-farmTimerLabel.TextSize = 15
-farmTimerLabel.ZIndex = 26
-farmTimerLabel.Parent = farmPanel
+local function createFarmToggle(text, y)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 158, 0, 29)
+    button.Position = UDim2.new(0, 10, 0, y)
+    button.BackgroundColor3 = Color3.fromRGB(34, 46, 51)
+    button.Text = text
+    button.TextColor3 = Color3.fromRGB(225, 235, 235)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 9
+    button.BorderSizePixel = 0
+    button.ZIndex = 26
+    button.Parent = farmPanel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+    return button
+end
 
-farmAddButton(farmPanel, "СТАРТ", 10, 98, 68, farmStartTimer)
-farmAddButton(farmPanel, "ПАУЗА", 89, 98, 68, farmPauseTimer)
-farmAddButton(farmPanel, "СБРОС", 168, 98, 68, farmResetTimer, Color3.fromRGB(65, 50, 37))
+local function createFarmBindButton(y, bindName)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 65, 0, 29)
+    button.Position = UDim2.new(1, -75, 0, y)
+    button.BackgroundColor3 = Color3.fromRGB(42, 55, 48)
+    button.Text = farmBindings[bindName].Name
+    button.TextColor3 = Color3.fromRGB(170, 245, 195)
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 9
+    button.BorderSizePixel = 0
+    button.ZIndex = 26
+    button.Parent = farmPanel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+    farmUiConnections[#farmUiConnections + 1] = button.MouseButton1Click:Connect(function()
+        farmWaitingBind = bindName
+        setFarmStatus("НАЖМИ НОВУЮ КЛАВИШУ")
+        farmUpdateBindLabels()
+    end)
+    return button
+end
 
-local startBalanceLabel = Instance.new("TextLabel")
-startBalanceLabel.Size = UDim2.new(1, -20, 0, 15)
-startBalanceLabel.Position = UDim2.new(0, 10, 0, 137)
-startBalanceLabel.BackgroundTransparency = 1
-startBalanceLabel.Text = "БАЛАНС В НАЧАЛЕ СЕССИИ (₽)"
-startBalanceLabel.TextColor3 = Color3.fromRGB(185, 210, 195)
-startBalanceLabel.Font = Enum.Font.GothamBold
-startBalanceLabel.TextSize = 9
-startBalanceLabel.TextXAlignment = Enum.TextXAlignment.Left
-startBalanceLabel.ZIndex = 26
-startBalanceLabel.Parent = farmPanel
+farmWalkButton = createFarmToggle("БЫСТРАЯ ХОДЬБА", 68)
+farmWalkBindButton = createFarmBindButton(68, "walk")
+farmJumpButton = createFarmToggle("ДЛИННЫЙ ПРЫЖОК", 103)
+farmJumpBindButton = createFarmBindButton(103, "jump")
+farmFlyButton = createFarmToggle("FLY", 138)
+farmFlyBindButton = createFarmBindButton(138, "fly")
 
-farmStartBalanceBox = farmMakeBalanceBox("FarmStartBalance", "Например: 10000", 155)
+farmUiConnections[#farmUiConnections + 1] = farmWalkButton.MouseButton1Click:Connect(toggleFarmWalk)
+farmUiConnections[#farmUiConnections + 1] = farmJumpButton.MouseButton1Click:Connect(toggleFarmJump)
+farmUiConnections[#farmUiConnections + 1] = farmFlyButton.MouseButton1Click:Connect(toggleFarmFly)
 
-local currentBalanceLabel = Instance.new("TextLabel")
-currentBalanceLabel.Size = UDim2.new(1, -20, 0, 15)
-currentBalanceLabel.Position = UDim2.new(0, 10, 0, 190)
-currentBalanceLabel.BackgroundTransparency = 1
-currentBalanceLabel.Text = "ТЕКУЩИЙ БАЛАНС (₽)"
-currentBalanceLabel.TextColor3 = Color3.fromRGB(185, 210, 195)
-currentBalanceLabel.Font = Enum.Font.GothamBold
-currentBalanceLabel.TextSize = 9
-currentBalanceLabel.TextXAlignment = Enum.TextXAlignment.Left
-currentBalanceLabel.ZIndex = 26
-currentBalanceLabel.Parent = farmPanel
+local function createFarmSlider(labelText, y, minimum, maximum, getter, setter)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -20, 0, 15)
+    label.Position = UDim2.new(0, 10, 0, y)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(205, 225, 215)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 9
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 26
+    label.Parent = farmPanel
 
-farmCurrentBalanceBox = farmMakeBalanceBox("FarmCurrentBalance", "Например: 25000", 208)
+    local track = Instance.new("TextButton")
+    track.Name = labelText:gsub("%s+", "") .. "Slider"
+    track.Size = UDim2.new(1, -20, 0, 8)
+    track.Position = UDim2.new(0, 10, 0, y + 20)
+    track.BackgroundColor3 = Color3.fromRGB(55, 67, 62)
+    track.BorderSizePixel = 0
+    track.Text = ""
+    track.AutoButtonColor = false
+    track.ZIndex = 26
+    track.Parent = farmPanel
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
 
-farmAddButton(farmPanel, "РАССЧИТАТЬ ДОХОД", 10, 243, 226, function()
-    farmRefreshStats()
-    farmSetStatus("ДОХОД ПЕРЕСЧИТАН ПО БАЛАНСУ")
-end, Color3.fromRGB(0, 105, 88))
+    local fill = Instance.new("Frame")
+    fill.BackgroundColor3 = Color3.fromRGB(30, 210, 145)
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 27
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 
-farmIncomeLabel = Instance.new("TextLabel")
-farmIncomeLabel.Size = UDim2.new(1, -20, 0, 22)
-farmIncomeLabel.Position = UDim2.new(0, 10, 0, 282)
-farmIncomeLabel.BackgroundColor3 = Color3.fromRGB(25, 42, 35)
-farmIncomeLabel.Text = "ЗАРАБОТАНО: 0 ₽"
-farmIncomeLabel.TextColor3 = Color3.fromRGB(130, 245, 170)
-farmIncomeLabel.Font = Enum.Font.GothamBold
-farmIncomeLabel.TextSize = 11
-farmIncomeLabel.ZIndex = 26
-farmIncomeLabel.Parent = farmPanel
-Instance.new("UICorner", farmIncomeLabel).CornerRadius = UDim.new(0, 5)
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.BackgroundColor3 = Color3.fromRGB(245, 250, 245)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 28
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
-farmRateLabel = Instance.new("TextLabel")
-farmRateLabel.Size = UDim2.new(1, -20, 0, 22)
-farmRateLabel.Position = UDim2.new(0, 10, 0, 310)
-farmRateLabel.BackgroundColor3 = Color3.fromRGB(25, 34, 38)
-farmRateLabel.Text = "СРЕДНЕЕ В ЧАС: 0 ₽"
-farmRateLabel.TextColor3 = Color3.fromRGB(205, 225, 215)
-farmRateLabel.Font = Enum.Font.GothamBold
-farmRateLabel.TextSize = 10
-farmRateLabel.ZIndex = 26
-farmRateLabel.Parent = farmPanel
-Instance.new("UICorner", farmRateLabel).CornerRadius = UDim.new(0, 5)
+    local function refresh()
+        local value = getter()
+        local alpha = math.clamp((value - minimum) / (maximum - minimum), 0, 1)
+        label.Text = string.format("%s: %d", labelText, math.floor(value + 0.5))
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+    end
 
-farmAddButton(farmPanel, "ОЧИСТИТЬ БАЛАНСЫ", 10, 345, 226, function()
-    farmStartBalanceBox.Text = "0"
-    farmCurrentBalanceBox.Text = "0"
-    farmRefreshStats()
-    farmSetStatus("БАЛАНСЫ ОЧИЩЕНЫ")
-end, Color3.fromRGB(55, 55, 42))
+    local dragging = false
+    local function updateFromX(x)
+        local width = track.AbsoluteSize.X
+        if width <= 0 then return end
+        local alpha = math.clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+        setter(minimum + alpha * (maximum - minimum))
+        refresh()
+    end
+    local function beginDrag(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromX(input.Position.X)
+        end
+    end
+
+    farmUiConnections[#farmUiConnections + 1] = track.InputBegan:Connect(beginDrag)
+    farmUiConnections[#farmUiConnections + 1] = knob.InputBegan:Connect(beginDrag)
+    farmUiConnections[#farmUiConnections + 1] = UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromX(input.Position.X)
+        end
+    end)
+    farmUiConnections[#farmUiConnections + 1] = UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    refresh()
+    return refresh
+end
+
+local refreshFarmWalkSlider = createFarmSlider(
+    "СКОРОСТЬ", 179, 16, 120,
+    function() return farmWalkSpeed end,
+    function(value)
+        farmWalkSpeed = math.floor(value + 0.5)
+        applyFarmWalk()
+    end
+)
+local refreshFarmJumpSlider = createFarmSlider(
+    "СИЛА ПРЫЖКА", 229, 50, 180,
+    function() return farmJumpPower end,
+    function(value)
+        farmJumpPower = math.floor(value + 0.5)
+        applyFarmJump()
+    end
+)
+local refreshFarmFlySlider = createFarmSlider(
+    "СКОРОСТЬ ПОЛЁТА", 279, 20, 160,
+    function() return farmFlySpeed end,
+    function(value) farmFlySpeed = math.floor(value + 0.5) end
+)
+
+local farmReset = Instance.new("TextButton")
+farmReset.Size = UDim2.new(1, -20, 0, 27)
+farmReset.Position = UDim2.new(0, 10, 0, 331)
+farmReset.BackgroundColor3 = Color3.fromRGB(65, 55, 33)
+farmReset.Text = "СБРОСИТЬ РЕЖИМЫ И НАСТРОЙКИ"
+farmReset.TextColor3 = Color3.fromRGB(255, 230, 185)
+farmReset.Font = Enum.Font.GothamBold
+farmReset.TextSize = 8
+farmReset.BorderSizePixel = 0
+farmReset.ZIndex = 26
+farmReset.Parent = farmPanel
+Instance.new("UICorner", farmReset).CornerRadius = UDim.new(0, 6)
+farmUiConnections[#farmUiConnections + 1] = farmReset.MouseButton1Click:Connect(function()
+    setFarmWalk(false)
+    setFarmJump(false)
+    setFarmFly(false)
+    farmWalkSpeed, farmJumpPower, farmFlySpeed = 48, 110, 70
+    refreshFarmWalkSlider()
+    refreshFarmJumpSlider()
+    refreshFarmFlySlider()
+    setFarmStatus("НАСТРОЙКИ СБРОШЕНЫ")
+end)
 
 local farmHint = Instance.new("TextLabel")
-farmHint.Size = UDim2.new(1, -20, 0, 18)
-farmHint.Position = UDim2.new(0, 10, 0, 375)
+farmHint.Size = UDim2.new(1, -20, 0, 19)
+farmHint.Position = UDim2.new(0, 10, 0, 365)
 farmHint.BackgroundTransparency = 1
-farmHint.Text = "УЧЁТ ЛОКАЛЬНЫЙ • ДЕНЬГИ НЕ МЕНЯЕТ"
+farmHint.Text = "FLY: WASD • SPACE ВВЕРХ • CTRL ВНИЗ"
 farmHint.TextColor3 = Color3.fromRGB(125, 155, 140)
 farmHint.Font = Enum.Font.Gotham
-farmHint.TextSize = 7
+farmHint.TextSize = 8
+farmHint.TextXAlignment = Enum.TextXAlignment.Center
 farmHint.ZIndex = 26
 farmHint.Parent = farmPanel
 
@@ -1761,16 +2004,66 @@ farmUiConnections[#farmUiConnections + 1] = farmClose.MouseButton1Click:Connect(
     farmButton.Text = "FARM"
 end)
 
-farmHeartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
-    if not farmTimerRunning then return end
-    farmHeartbeatAccumulator += deltaTime
-    if farmHeartbeatAccumulator >= 0.25 then
-        farmHeartbeatAccumulator = 0
-        farmRefreshStats()
+farmUiConnections[#farmUiConnections + 1] = UIS.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+    if farmWaitingBind then
+        if input.KeyCode ~= Enum.KeyCode.Unknown then
+            farmBindings[farmWaitingBind] = input.KeyCode
+            farmWaitingBind = nil
+            farmUpdateBindLabels()
+            setFarmStatus("КЛАВИША НАЗНАЧЕНА")
+        end
+        return
+    end
+    if gameProcessed then return end
+
+    if input.KeyCode == farmBindings.walk then
+        toggleFarmWalk()
+    elseif input.KeyCode == farmBindings.jump then
+        toggleFarmJump()
+    elseif input.KeyCode == farmBindings.fly then
+        toggleFarmFly()
     end
 end)
 
-farmRefreshStats()
+farmHeartbeatConnection = RunService.Heartbeat:Connect(function()
+    if farmWalkEnabled or farmJumpEnabled or farmFlyEnabled then
+        if not ensureFarmCharacter() then return end
+        if farmWalkEnabled then
+            pcall(function() farmHumanoid.WalkSpeed = farmWalkSpeed end)
+        end
+        if farmJumpEnabled then
+            pcall(function()
+                farmHumanoid.UseJumpPower = true
+                farmHumanoid.JumpPower = farmJumpPower
+            end)
+        end
+    end
+
+    if farmFlyEnabled and farmFlyVelocity and farmFlyGyro and farmRoot and farmRoot.Parent then
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+
+        local direction = Vector3.new(0, 0, 0)
+        if UIS:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.new(0, 1, 0) end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.new(0, 1, 0) end
+
+        if direction.Magnitude > 1 then direction = direction.Unit end
+        farmFlyVelocity.Velocity = direction * farmFlySpeed
+        farmFlyGyro.CFrame = CFrame.lookAt(
+            farmRoot.Position,
+            farmRoot.Position + camera.CFrame.LookVector
+        )
+    end
+end)
+
+farmRefreshButtons()
+farmUpdateBindLabels()
 
 -- 7. ЗАВЕРШЕНИЕ И ОЧИСТКА
 -- ==========================================
@@ -1780,7 +2073,7 @@ local function shutdown(removeGui)
     if shuttingDown then return end
     shuttingDown = true
 
-    farmTimerRunning = false
+    stopFarmMovement()
     if farmHeartbeatConnection then
         pcall(function() farmHeartbeatConnection:Disconnect() end)
         farmHeartbeatConnection = nil
