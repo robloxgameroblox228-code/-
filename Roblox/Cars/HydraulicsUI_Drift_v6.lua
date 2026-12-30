@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT-STEERING-FIX1"
+local HYDRAULICS_BUILD = "SL-2026.12.30-DRIFT2-RESPONSIVE-STRONG-SMOOTH1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -96,8 +96,8 @@ local SUSPENSION_TUNING = {
     MIN_SCALE = 0.25,       -- 25% of stock
     MAX_SCALE = 2.00,       -- 200% of stock
     STEP = 0.05,            -- 5% increments
-    DRIFT2_STIFFNESS = 0.30,
-    DRIFT2_DAMPING = 0.45,
+    DRIFT2_STIFFNESS = 0.55, -- less floaty, closer to normal Drift response
+    DRIFT2_DAMPING = 0.62,
 }
 
 -- Drift tuning. The yaw assist stays deliberately light so it does not fight A-Chassis steering.
@@ -112,14 +112,15 @@ local DRIFT = {
     UPDATE_RATE       = 0.03,
 }
 
--- Drift V2 has its own softer turn curve instead of multiplying the old yaw rate by four.
+-- Drift V2: stronger near-original yaw, but with a smoother steering ramp.
 local DRIFT2 = {
-    YAW_RATE          = 1.15,
-    YAW_FULL_SPEED    = 24,
-    LOW_SPEED_RATE    = 0.25,
-    STEER_RESPONSE    = 5.5,   -- slower ramp-in/ramp-out to remove snap turning
-    YAW_TORQUE_SCALE  = 850,
-    YAW_TORQUE_MIN    = 18000,
+    BOOST_ACCEL       = 32,    -- slightly stronger throttle push than standard Drift (28)
+    YAW_RATE          = 2.55,  -- close to the former 3.12 rad/s, without the full snap
+    YAW_FULL_SPEED    = 24,    -- keep the same speed scaling as standard Drift
+    LOW_SPEED_RATE    = 0.45,  -- more responsive while setting up a drift
+    STEER_RESPONSE    = 7.0,   -- quicker than the previous V2, still smoother than old V2
+    YAW_TORQUE_SCALE  = 1500,  -- restore stronger authority without the old 2400 setting
+    YAW_TORQUE_MIN    = 35000,
     UPDATE_RATE       = 0.03,
 }
 
@@ -793,7 +794,7 @@ local function toggleDrift2()
             -- Keep the launch boost horizontal even if the body is slightly pitched.
             local forward = Vector3.new(chassis.CFrame.LookVector.X, 0, chassis.CFrame.LookVector.Z)
             if forward.Magnitude > 1e-4 then
-                boost.Force = forward.Unit * (mass * DRIFT.BOOST_ACCEL * throttle)
+                boost.Force = forward.Unit * (mass * DRIFT2.BOOST_ACCEL * throttle)
             else
                 boost.Force = Vector3.zero
             end
