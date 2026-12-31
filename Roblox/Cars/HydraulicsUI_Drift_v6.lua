@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.31-FARM-SWIM-SLAM1"
+local HYDRAULICS_BUILD = "SL-2026.12.31-FLOOR-PRESET1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -88,7 +88,7 @@ local WAVE_HOP = {
 
 local SUSPENSION = {
     -- Wider ride-height range: negative lowers, positive raises, zero restores stock.
-    MIN_OFFSET = -0.95, -- extra lowering range for the SLAM preset
+    MIN_OFFSET = -1.65, -- near-maximum lowering; FreeLength is still clamped at 0.1
     MAX_OFFSET = 0.75,
     STEP = 0.05,
 }
@@ -1405,10 +1405,10 @@ updateSuspensionLabUI = function()
 end
 updateSuspensionLabUI()
 
-local function createPresetButton(text, x, callback)
+local function createPresetButton(text, x, callback, y)
     local button = Instance.new("TextButton")
     button.Size = UDim2.new(0, 40, 0, 22)
-    button.Position = UDim2.new(0, x, 0, 416)
+    button.Position = UDim2.new(0, x, 0, y or 416)
     button.BackgroundColor3 = Color3.fromRGB(38, 48, 52)
     button.TextColor3 = Color3.fromRGB(235, 245, 245)
     button.Font = Enum.Font.GothamBold
@@ -1428,11 +1428,15 @@ createPresetButton("SLAM", 137, function()
     setSuspensionOffset(-0.90)
     applySuspensionPreset(2.30, 2.10)
 end)
+createPresetButton("FLOOR", 8, function()
+    setSuspensionOffset(-1.65)
+    applySuspensionPreset(2.50, 2.50)
+end, 442)
 
 local isMenuOpen = false
 local function toggleMenu()
     isMenuOpen = not isMenuOpen
-    local targetSize = isMenuOpen and UDim2.new(0, 180, 0, 446) or UDim2.new(0, 0, 0, 0)
+    local targetSize = isMenuOpen and UDim2.new(0, 180, 0, 474) or UDim2.new(0, 0, 0, 0)
     TweenService:Create(MainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = targetSize}):Play()
     TweenService:Create(ToggleBtn, TweenInfo.new(0.2), {Rotation = isMenuOpen and 90 or 0}):Play()
 end
