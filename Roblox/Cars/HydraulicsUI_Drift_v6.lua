@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.30-FARM-SWIM1"
+local HYDRAULICS_BUILD = "SL-2026.12.31-FARM-SWIM-SLAM1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -88,14 +88,14 @@ local WAVE_HOP = {
 
 local SUSPENSION = {
     -- Wider ride-height range: negative lowers, positive raises, zero restores stock.
-    MIN_OFFSET = -0.75,
+    MIN_OFFSET = -0.95, -- extra lowering range for the SLAM preset
     MAX_OFFSET = 0.75,
     STEP = 0.05,
 }
 
 local SUSPENSION_TUNING = {
     MIN_SCALE = 0.25,       -- 25% of stock
-    MAX_SCALE = 2.00,       -- 200% of stock
+    MAX_SCALE = 2.50,       -- up to 250% of stock for firmer setups
     STEP = 0.05,            -- 5% increments
     DRIFT2_STIFFNESS = 0.55, -- less floaty, closer to normal Drift response
     DRIFT2_DAMPING = 0.62,
@@ -1407,7 +1407,7 @@ updateSuspensionLabUI()
 
 local function createPresetButton(text, x, callback)
     local button = Instance.new("TextButton")
-    button.Size = UDim2.new(0, 50, 0, 22)
+    button.Size = UDim2.new(0, 40, 0, 22)
     button.Position = UDim2.new(0, x, 0, 416)
     button.BackgroundColor3 = Color3.fromRGB(38, 48, 52)
     button.TextColor3 = Color3.fromRGB(235, 245, 245)
@@ -1422,8 +1422,12 @@ local function createPresetButton(text, x, callback)
 end
 
 createPresetButton("SOFT", 8, function() applySuspensionPreset(0.60, 0.65) end)
-createPresetButton("STOCK", 65, function() applySuspensionPreset(1.00, 1.00) end)
-createPresetButton("SPORT", 122, function() applySuspensionPreset(1.45, 1.25) end)
+createPresetButton("STOCK", 51, function() applySuspensionPreset(1.00, 1.00) end)
+createPresetButton("SPORT", 94, function() applySuspensionPreset(1.45, 1.25) end)
+createPresetButton("SLAM", 137, function()
+    setSuspensionOffset(-0.90)
+    applySuspensionPreset(2.30, 2.10)
+end)
 
 local isMenuOpen = false
 local function toggleMenu()
