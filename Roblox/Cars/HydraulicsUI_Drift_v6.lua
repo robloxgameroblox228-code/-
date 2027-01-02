@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2027.01.02-FLOOR-MINLIMIT1"
+local HYDRAULICS_BUILD = "SL-2027.01.02-WHEEL-CLEARANCE1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -88,11 +88,11 @@ local WAVE_HOP = {
 
 local SUSPENSION = {
     -- Negative lowers, positive raises, zero restores stock.
-    MIN_OFFSET = -1.65,
+    MIN_OFFSET = -1.20, -- wheel-clearance limit for the lowest preset
     MAX_OFFSET = 0.75,
     STEP = 0.05,
-    LOWER_LIMIT_START = 0.95, -- begin easing out the stock bump stop below this offset
-    FLOOR_MIN_LENGTH = 0.30,  -- reduce the suspension constraint's compression limit
+    LOWER_LIMIT_START = 0.45, -- progressively lower the bump stop on the way to FLOOR
+    FLOOR_MIN_LENGTH = 0.75,  -- retain clearance so tires do not disappear into the fenders
 }
 
 local SUSPENSION_TUNING = {
@@ -1463,8 +1463,8 @@ createPresetButton("SLAM", 137, function()
     applySuspensionPreset(2.30, 2.10)
 end)
 createPresetButton("FLOOR", 8, function()
-    setSuspensionOffset(-1.65)
-    applySuspensionPreset(2.50, 2.50)
+    setSuspensionOffset(-1.20)
+    applySuspensionPreset(2.20, 1.85)
 end, 442)
 
 local isMenuOpen = false
