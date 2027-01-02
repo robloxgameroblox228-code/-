@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2026.12.31-FLOOR-PRESET1"
+local HYDRAULICS_BUILD = "SL-2027.01.02-FLOOR-MINLIMIT1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -87,10 +87,12 @@ local WAVE_HOP = {
 }
 
 local SUSPENSION = {
-    -- Wider ride-height range: negative lowers, positive raises, zero restores stock.
-    MIN_OFFSET = -1.65, -- near-maximum lowering; FreeLength is still clamped at 0.1
+    -- Negative lowers, positive raises, zero restores stock.
+    MIN_OFFSET = -1.65,
     MAX_OFFSET = 0.75,
     STEP = 0.05,
+    LOWER_LIMIT_START = 0.95, -- begin easing out the stock bump stop below this offset
+    FLOOR_MIN_LENGTH = 0.30,  -- reduce the suspension constraint's compression limit
 }
 
 local SUSPENSION_TUNING = {
@@ -263,6 +265,15 @@ local function restoreSuspensionState()
             pcall(function()
                 spring.Stiffness = settings.Stiffness
                 spring.Damping = settings.Damping
+                if settings.MinLength ~= nil then
+                    spring.MinLength = settings.MinLength
+                end
+                if settings.MaxLength ~= nil then
+                    spring.MaxLength = settings.MaxLength
+                end
+                if settings.LimitsEnabled ~= nil then
+                    spring.LimitsEnabled = settings.LimitsEnabled
+                end
             end)
         end
     end
@@ -302,7 +313,10 @@ local function prepareSuspensionState(car)
             suspensionOriginalLengths[spring] = spring.FreeLength
             suspensionOriginalPhysics[spring] = {
                 Stiffness = spring.Stiffness,
-                Damping = spring.Damping
+                Damping = spring.Damping,
+                MinLength = spring.MinLength,
+                MaxLength = spring.MaxLength,
+                LimitsEnabled = spring.LimitsEnabled
             }
             suspensionPulses[spring] = 0
         end
@@ -318,7 +332,27 @@ local function applySuspensionSettings()
             local originalLength = suspensionOriginalLengths[spring]
             local pulse = suspensionPulses[spring] or 0
             if originalLength then
+                local stock = suspensionOriginalPhysics[spring]
                 pcall(function()
+                    -- The measured car has LimitsEnabled=true and MinLength=0.95.
+                    -- Ease the compression limit down only as the ride-height slider
+                    -- enters the extreme-lowering range; restore stock limits at neutral.
+                    if stock and stock.MinLength ~= nil and stock.MaxLength ~= nil then
+                        local lowering = math.clamp(
+                            (math.abs(math.min(selectedSuspensionOffset, 0)) - SUSPENSION.LOWER_LIMIT_START)
+                                / (math.abs(SUSPENSION.MIN_OFFSET) - SUSPENSION.LOWER_LIMIT_START),
+                            0,
+                            1
+                        )
+                        spring.MinLength = math.clamp(
+                            stock.MinLength + (SUSPENSION.FLOOR_MIN_LENGTH - stock.MinLength) * lowering,
+                            0.1,
+                            stock.MaxLength
+                        )
+                        spring.MaxLength = stock.MaxLength
+                        spring.LimitsEnabled = stock.LimitsEnabled or lowering > 0
+                    end
+
                     spring.FreeLength = math.max(0.1, originalLength + selectedSuspensionOffset + pulse)
                 end)
             end
