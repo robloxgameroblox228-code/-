@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2027.01.02-WHEEL-CLEARANCE1"
+local HYDRAULICS_BUILD = "SL-2027.01.02-HYDRA-CLEARANCE1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -56,6 +56,10 @@ local suspensionOriginalPhysics = {}
 local suspensionPulses = {}
 local selectedSuspensionOffset = 0
 local selectedStiffnessScale, selectedDampingScale = 1.0, 1.0
+local suspensionClearanceOwners = {}
+local suspensionClearanceSavedOffset = nil
+local applyingSuspensionClearance = false
+local HYDRAULIC_EFFECT_CLEARANCE = -0.35
 local updateSuspensionUI
 local updateSuspensionLabUI
 
@@ -425,6 +429,9 @@ local function setSuspensionOffset(value)
     local step = SUSPENSION.STEP
     local quantized = math.floor(value / step + 0.5) * step
     selectedSuspensionOffset = math.clamp(quantized, SUSPENSION.MIN_OFFSET, SUSPENSION.MAX_OFFSET)
+    if next(suspensionClearanceOwners) ~= nil and not applyingSuspensionClearance then
+        suspensionClearanceSavedOffset = selectedSuspensionOffset
+    end
 
     local car = getVehicle()
     if car then
@@ -436,6 +443,37 @@ local function setSuspensionOffset(value)
         end
     end
     if updateSuspensionUI then updateSuspensionUI() end
+end
+
+local function acquireSuspensionClearance(owner)
+    if suspensionClearanceOwners[owner] then return end
+
+    local isFirstOwner = next(suspensionClearanceOwners) == nil
+    suspensionClearanceOwners[owner] = true
+
+    if isFirstOwner then
+        suspensionClearanceSavedOffset = selectedSuspensionOffset
+        if selectedSuspensionOffset < HYDRAULIC_EFFECT_CLEARANCE then
+            applyingSuspensionClearance = true
+            setSuspensionOffset(HYDRAULIC_EFFECT_CLEARANCE)
+            applyingSuspensionClearance = false
+        end
+    end
+end
+
+local function releaseSuspensionClearance(owner)
+    if not suspensionClearanceOwners[owner] then return end
+    suspensionClearanceOwners[owner] = nil
+
+    if next(suspensionClearanceOwners) == nil then
+        local restoreOffset = suspensionClearanceSavedOffset
+        suspensionClearanceSavedOffset = nil
+        if restoreOffset ~= nil and math.abs(selectedSuspensionOffset - restoreOffset) > 0.001 then
+            applyingSuspensionClearance = true
+            setSuspensionOffset(restoreOffset)
+            applyingSuspensionClearance = false
+        end
+    end
 end
 
 local function getChassis(car)
@@ -545,13 +583,17 @@ end
 local function stopHydra()
     isHydraOn = false; safeCancel(hydraCoroutine); hydraCoroutine = nil
     if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
-    hydraCar = nil; updateButtons()
+    hydraCar = nil
+    releaseSuspensionClearance("hydra")
+    updateButtons()
 end
 
 local function stopSway()
     isSwayOn = false; safeCancel(swayCoroutine); swayCoroutine = nil
     if swayCar then cleanTune(swayCar, "Tune_Sway") end
-    swayCar = nil; updateButtons()
+    swayCar = nil
+    releaseSuspensionClearance("sway")
+    updateButtons()
 end
 
 local function restoreLeanSpeedLimit()
@@ -596,7 +638,9 @@ local function stopLean()
     isLeanOn = false; safeCancel(leanCoroutine); leanCoroutine = nil
     if leanCar then cleanTune(leanCar, "Tune_Lean") end
     restoreLeanSpeedLimit()
-    leanCar = nil; updateButtons()
+    leanCar = nil
+    releaseSuspensionClearance("lean")
+    updateButtons()
 end
 
 local function stopDrift()
@@ -636,6 +680,7 @@ local function stopWaveHop()
     for spring in pairs(suspensionPulses) do suspensionPulses[spring] = 0 end
     applySuspensionSettings()
     waveHopCar = nil
+    releaseSuspensionClearance("wavehop")
     updateButtons()
 end
 
@@ -649,6 +694,7 @@ local function toggleWaveHop()
         return
     end
 
+    acquireSuspensionClearance("wavehop")
     isWaveHopOn = true
     waveHopCar = car
     updateButtons()
@@ -673,6 +719,7 @@ local function toggleWaveHop()
         isWaveHopOn = false
         waveHopCar = nil
         waveHopCoroutine = nil
+        releaseSuspensionClearance("wavehop")
         updateButtons()
     end)
 end
@@ -687,6 +734,7 @@ local function toggleHydra()
     if isHydraOn and hydraCar ~= car then stopHydra() end
     if isHydraOn then stopHydra(); return end
 
+    acquireSuspensionClearance("hydra")
     isHydraOn = true; hydraCar = car; updateButtons()
 
     hydraCoroutine = task.spawn(function()
@@ -707,7 +755,9 @@ local function toggleHydra()
             task.wait(0.4)
         end
         if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
-        isHydraOn = false; hydraCar = nil; updateButtons()
+        isHydraOn = false; hydraCar = nil
+        releaseSuspensionClearance("hydra")
+        updateButtons()
     end)
 end
 
@@ -725,6 +775,7 @@ local function toggleSway()
     if isSwayOn then stopSway(); return end
     if isLeanOn then stopLean() end
 
+    acquireSuspensionClearance("sway")
     isSwayOn = true; swayCar = car; updateButtons()
 
     local bav = Instance.new("BodyAngularVelocity")
@@ -765,7 +816,9 @@ local function toggleSway()
             task.wait(0.03)
         end
         if bav and bav.Parent then bav:Destroy() end
-        isSwayOn = false; swayCar = nil; updateButtons()
+        isSwayOn = false; swayCar = nil
+        releaseSuspensionClearance("sway")
+        updateButtons()
     end)
 end
 
@@ -982,6 +1035,7 @@ local function toggleLean()
     if isLeanOn then stopLean(); return end
     if isSwayOn then stopSway() end
 
+    acquireSuspensionClearance("lean")
     isLeanOn = true; leanCar = car
     local speedLimitRemoved = disableAChassisSpeedLimit(car)
     if not speedLimitRemoved then
@@ -1041,7 +1095,9 @@ local function toggleLean()
             task.wait(0.03)
         end
         if bav and bav.Parent then bav:Destroy() end
-        isLeanOn = false; leanCar = nil; updateButtons()
+        isLeanOn = false; leanCar = nil
+        releaseSuspensionClearance("lean")
+        updateButtons()
     end)
 end
 
