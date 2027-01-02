@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2027.01.02-HYDRA-PERSIST2"
+local HYDRAULICS_BUILD = "SL-2027.01.02-HYDRA-AUDIT-FIX1"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -263,6 +263,26 @@ local function getVehicle()
     return hum.SeatPart:FindFirstAncestorOfClass("Model") or hum.SeatPart
 end
 
+local function getSuspensionTargetCar()
+    -- Prefer the car whose springs are already being managed. This is important
+    -- during exit/seat-change cleanup: clearance must be restored on the old car,
+    -- not accidentally applied to the newly occupied vehicle.
+    if suspensionCar and suspensionCar.Parent then
+        return suspensionCar
+    end
+
+    local seatedCar = getVehicle()
+    if seatedCar and seatedCar.Parent then
+        return seatedCar
+    end
+
+    if currentCar and currentCar.Parent then
+        return currentCar
+    end
+
+    return nil
+end
+
 -- Keep active vehicle effects when the local player leaves the seat,
 -- but clear throttle and steering so stale input is never reused.
 local function getLocalSeatInput(seat)
@@ -380,6 +400,7 @@ local function applySuspensionPhysics()
     -- Prepare the four springs on demand, so Lab sliders also work when ride height is at stock.
     if not suspensionCar then
         local activeCar = getVehicle()
+            or (currentCar and currentCar.Parent and currentCar)
         if activeCar and not prepareSuspensionState(activeCar) then
             warn("[HydraulicsUI] Suspension Lab: не удалось найти все 4 пружины.")
             return
@@ -445,7 +466,7 @@ local function setSuspensionOffset(value)
         suspensionClearanceSavedOffset = selectedSuspensionOffset
     end
 
-    local car = getVehicle()
+    local car = getSuspensionTargetCar()
     if car then
         if prepareSuspensionState(car) then
             applySuspensionSettings()
@@ -698,7 +719,14 @@ end
 
 local function toggleWaveHop()
     local car = getVehicle()
-    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    if isWaveHopOn and (not car or waveHopCar == car) then
+        stopWaveHop()
+        return
+    end
+    if not car then
+        warn("[HydraulicsUI] Сначала сядь на водительское место.")
+        return
+    end
     if isWaveHopOn and waveHopCar ~= car then stopWaveHop() end
     if isWaveHopOn then stopWaveHop(); return end
     if not prepareSuspensionState(car) then
@@ -712,6 +740,7 @@ local function toggleWaveHop()
     updateButtons()
 
     waveHopCoroutine = task.spawn(function()
+        local ok, err = pcall(function()
         while isWaveHopOn do
             if not waveHopCar or not waveHopCar.Parent or suspensionCar ~= waveHopCar then break end
             setAxlePulse("rear", WAVE_HOP.LIFT)
@@ -726,6 +755,8 @@ local function toggleWaveHop()
             setAxlePulse("front", 0)
             task.wait(WAVE_HOP.CYCLE_TIME)
         end
+        end)
+        if not ok then warn("[HydraulicsUI] WaveHop error: " .. tostring(err)) end
         for spring in pairs(suspensionPulses) do suspensionPulses[spring] = 0 end
         applySuspensionSettings()
         isWaveHopOn = false
@@ -739,17 +770,27 @@ end
 -- 4.1 ПОДПРЫГИВАНИЯ
 local function toggleHydra()
     local car = getVehicle()
-    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    if isHydraOn and (not car or hydraCar == car) then
+        stopHydra()
+        return
+    end
+    if not car then
+        warn("[HydraulicsUI] Сначала сядь на водительское место.")
+        return
+    end
     local chassis = getChassis(car)
     if not chassis then warn("[HydraulicsUI] Не удалось определить основную сборку машины."); return end
 
     if isHydraOn and hydraCar ~= car then stopHydra() end
     if isHydraOn then stopHydra(); return end
 
+    if isDriftOn then stopDrift() end
+    if isDrift2On then stopDrift2() end
     acquireSuspensionClearance("hydra")
     isHydraOn = true; hydraCar = car; updateButtons()
 
     hydraCoroutine = task.spawn(function()
+        local ok, err = pcall(function()
         while isHydraOn do
             local v = hydraCar; if not v or not v.Parent then isHydraOn = false; break end
             local ch = getChassis(v); if not ch then isHydraOn = false; break end
@@ -766,8 +807,10 @@ local function toggleHydra()
             end
             task.wait(0.4)
         end
+        end)
+        if not ok then warn("[HydraulicsUI] Hydra error: " .. tostring(err)) end
         if hydraCar then cleanTune(hydraCar, "Tune_Hydra") end
-        isHydraOn = false; hydraCar = nil
+        isHydraOn = false; hydraCar = nil; hydraCoroutine = nil
         releaseSuspensionClearance("hydra")
         updateButtons()
     end)
@@ -779,7 +822,14 @@ end
 -- Значит для отслеживания φ*(t): angVel = -φ*'(t) + Kp*(φ - φ*)
 local function toggleSway()
     local car = getVehicle()
-    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    if isSwayOn and (not car or swayCar == car) then
+        stopSway()
+        return
+    end
+    if not car then
+        warn("[HydraulicsUI] Сначала сядь на водительское место.")
+        return
+    end
     local chassis = getChassis(car)
     if not chassis then warn("[HydraulicsUI] Не удалось определить основную сборку машины."); return end
 
@@ -787,6 +837,8 @@ local function toggleSway()
     if isSwayOn then stopSway(); return end
     if isLeanOn then stopLean() end
 
+    if isDriftOn then stopDrift() end
+    if isDrift2On then stopDrift2() end
     acquireSuspensionClearance("sway")
     isSwayOn = true; swayCar = car; updateButtons()
 
@@ -805,6 +857,7 @@ local function toggleSway()
 
     local t0 = tick()
     swayCoroutine = task.spawn(function()
+        local ok, err = pcall(function()
         while isSwayOn do
             local v = swayCar; if not v or not v.Parent or not bav.Parent then isSwayOn = false; break end
             local ch = getChassis(v); if not ch then isSwayOn = false; break end
@@ -827,8 +880,10 @@ local function toggleSway()
             bav.AngularVelocity = ch.CFrame.LookVector * angVel
             task.wait(0.03)
         end
+        end)
+        if not ok then warn("[HydraulicsUI] Sway error: " .. tostring(err)) end
         if bav and bav.Parent then bav:Destroy() end
-        isSwayOn = false; swayCar = nil
+        isSwayOn = false; swayCar = nil; swayCoroutine = nil
         releaseSuspensionClearance("sway")
         updateButtons()
     end)
@@ -840,7 +895,14 @@ end
 -- and a slightly stronger yaw assist makes steering response sharper.
 local function toggleDrift()
     local car = getVehicle()
-    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    if isDriftOn and (not car or driftCar == car) then
+        stopDrift()
+        return
+    end
+    if not car then
+        warn("[HydraulicsUI] Сначала сядь на водительское место.")
+        return
+    end
     local chassis = getChassis(car)
     if not chassis then warn("[HydraulicsUI] Не удалось определить основную сборку машины."); return end
 
@@ -885,6 +947,7 @@ local function toggleDrift()
     local lastUpdate = os.clock()
 
     driftCoroutine = task.spawn(function()
+        local ok, err = pcall(function()
         while isDriftOn do
             if not driftCar or not driftCar.Parent or not chassis.Parent or not seat.Parent then
                 break
@@ -919,6 +982,8 @@ local function toggleDrift()
 
             task.wait(DRIFT.UPDATE_RATE)
         end
+        end)
+        if not ok then warn("[HydraulicsUI] Drift error: " .. tostring(err)) end
 
         if boost and boost.Parent then boost:Destroy() end
         if yaw and yaw.Parent then yaw:Destroy() end
@@ -926,6 +991,7 @@ local function toggleDrift()
         restoreDriftVehicleTune(driftCar)
         isDriftOn = false
         driftCar = nil
+        driftCoroutine = nil
         updateButtons()
     end)
 end
@@ -934,7 +1000,14 @@ end
 -- 4.4.1 DRIFT MODE 2: doubled yaw assist + soft suspension
 local function toggleDrift2()
     local car = getVehicle()
-    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    if isDrift2On and (not car or drift2Car == car) then
+        stopDrift2()
+        return
+    end
+    if not car then
+        warn("[HydraulicsUI] Сначала сядь на водительское место.")
+        return
+    end
     local chassis = getChassis(car)
     if not chassis then warn("[HydraulicsUI] Не удалось определить основную сборку машины."); return end
 
@@ -984,6 +1057,7 @@ local function toggleDrift2()
     local lastUpdate = os.clock()
 
     drift2Coroutine = task.spawn(function()
+        local ok, err = pcall(function()
         while isDrift2On do
             if not drift2Car or not drift2Car.Parent or not chassis.Parent or not seat.Parent then
                 break
@@ -1024,6 +1098,8 @@ local function toggleDrift2()
 
             task.wait(DRIFT2.UPDATE_RATE)
         end
+        end)
+        if not ok then warn("[HydraulicsUI] Drift2 error: " .. tostring(err)) end
 
         if boost and boost.Parent then boost:Destroy() end
         if yaw and yaw.Parent then yaw:Destroy() end
@@ -1031,13 +1107,21 @@ local function toggleDrift2()
         restoreDriftVehicleTune(drift2Car)
         isDrift2On = false
         drift2Car = nil
+        drift2Coroutine = nil
         updateButtons()
     end)
 end
 
 local function toggleLean()
     local car = getVehicle()
-    if not car then warn("[HydraulicsUI] Сначала сядь на водительское место."); return end
+    if isLeanOn and (not car or leanCar == car) then
+        stopLean()
+        return
+    end
+    if not car then
+        warn("[HydraulicsUI] Сначала сядь на водительское место.")
+        return
+    end
     local chassis = getChassis(car)
     if not chassis then warn("[HydraulicsUI] Не удалось определить основную сборку машины."); return end
 
@@ -1045,6 +1129,8 @@ local function toggleLean()
     if isLeanOn then stopLean(); return end
     if isSwayOn then stopSway() end
 
+    if isDriftOn then stopDrift() end
+    if isDrift2On then stopDrift2() end
     acquireSuspensionClearance("lean")
     isLeanOn = true; leanCar = car
     local speedLimitRemoved = disableAChassisSpeedLimit(car)
@@ -1072,6 +1158,7 @@ local function toggleLean()
     local recoveryRelease = math.rad(45)
 
     leanCoroutine = task.spawn(function()
+        local ok, err = pcall(function()
         while isLeanOn do
             local v = leanCar; if not v or not v.Parent or not bav.Parent then isLeanOn = false; break end
             local ch = getChassis(v); if not ch then isLeanOn = false; break end
@@ -1104,8 +1191,10 @@ local function toggleLean()
             bav.AngularVelocity = ch.CFrame.LookVector * angVel
             task.wait(0.03)
         end
+        end)
+        if not ok then warn("[HydraulicsUI] Lean error: " .. tostring(err)) end
         if bav and bav.Parent then bav:Destroy() end
-        isLeanOn = false; leanCar = nil
+        isLeanOn = false; leanCar = nil; leanCoroutine = nil
         releaseSuspensionClearance("lean")
         updateButtons()
     end)
@@ -2233,7 +2322,7 @@ local farmReset = Instance.new("TextButton")
 farmReset.Size = UDim2.new(1, -20, 0, 27)
 farmReset.Position = UDim2.new(0, 10, 0, 394)
 farmReset.BackgroundColor3 = Color3.fromRGB(65, 55, 33)
-farmReset.Text = "СБРОСИТЬ РЕЖИМЫ И НАСТРОЙКИ"
+farmReset.Text = "СБРОСИТЬ FARM НАСТРОЙКИ"
 farmReset.TextColor3 = Color3.fromRGB(255, 230, 185)
 farmReset.Font = Enum.Font.GothamBold
 farmReset.TextSize = 8
@@ -2280,10 +2369,23 @@ farmUiConnections[#farmUiConnections + 1] = UIS.InputBegan:Connect(function(inpu
 
     if farmWaitingBind then
         if input.KeyCode ~= Enum.KeyCode.Unknown then
-            farmBindings[farmWaitingBind] = input.KeyCode
-            farmWaitingBind = nil
+            local requestedKey = input.KeyCode
+            local alreadyUsed = false
+            for name, keyCode in pairs(farmBindings) do
+                if name ~= farmWaitingBind and keyCode == requestedKey then
+                    alreadyUsed = true
+                    break
+                end
+            end
+
+            if alreadyUsed then
+                setFarmStatus("КЛАВИША УЖЕ ЗАНЯТА")
+            else
+                farmBindings[farmWaitingBind] = requestedKey
+                farmWaitingBind = nil
+                setFarmStatus("КЛАВИША НАЗНАЧЕНА")
+            end
             farmUpdateBindLabels()
-            setFarmStatus("КЛАВИША НАЗНАЧЕНА")
         end
         return
     end
