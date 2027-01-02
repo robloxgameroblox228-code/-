@@ -14,7 +14,7 @@ local RunService = game:GetService("RunService")
 -- ==========================================
 -- 0. ОЧИСТКА СТАРОГО
 -- ==========================================
-local HYDRAULICS_BUILD = "SL-2027.01.02-HYDRA-CLEARANCE1"
+local HYDRAULICS_BUILD = "SL-2027.01.02-HYDRA-PERSIST2"
 local STOP_EVENT_NAME = "HydraulicsUI_Stop"
 local pg = player:WaitForChild("PlayerGui")
 
@@ -261,6 +261,18 @@ local function getVehicle()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum or not hum.SeatPart then return nil end
     return hum.SeatPart:FindFirstAncestorOfClass("Model") or hum.SeatPart
+end
+
+-- Keep active vehicle effects when the local player leaves the seat,
+-- but clear throttle and steering so stale input is never reused.
+local function getLocalSeatInput(seat)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not seat or not seat.Parent or not hum
+        or hum.SeatPart ~= seat or seat.Occupant ~= hum then
+        return 0, 0
+    end
+    return math.clamp(seat.SteerFloat, -1, 1), math.clamp(seat.ThrottleFloat, 0, 1)
 end
 
 local function restoreSuspensionState()
@@ -701,7 +713,7 @@ local function toggleWaveHop()
 
     waveHopCoroutine = task.spawn(function()
         while isWaveHopOn do
-            if getVehicle() ~= waveHopCar or suspensionCar ~= waveHopCar then break end
+            if not waveHopCar or not waveHopCar.Parent or suspensionCar ~= waveHopCar then break end
             setAxlePulse("rear", WAVE_HOP.LIFT)
             task.wait(WAVE_HOP.PULSE_TIME)
             if not isWaveHopOn then break end
@@ -739,7 +751,7 @@ local function toggleHydra()
 
     hydraCoroutine = task.spawn(function()
         while isHydraOn do
-            local v = getVehicle(); if not v or v ~= hydraCar then isHydraOn = false; break end
+            local v = hydraCar; if not v or not v.Parent then isHydraOn = false; break end
             local ch = getChassis(v); if not ch then isHydraOn = false; break end
 
             if math.abs(ch.AssemblyLinearVelocity.Y) < 2 then
@@ -794,7 +806,7 @@ local function toggleSway()
     local t0 = tick()
     swayCoroutine = task.spawn(function()
         while isSwayOn do
-            local v = getVehicle(); if not v or v ~= swayCar or not bav.Parent then isSwayOn = false; break end
+            local v = swayCar; if not v or not v.Parent or not bav.Parent then isSwayOn = false; break end
             local ch = getChassis(v); if not ch then isSwayOn = false; break end
 
             local t = tick() - t0
@@ -874,8 +886,7 @@ local function toggleDrift()
 
     driftCoroutine = task.spawn(function()
         while isDriftOn do
-            local activeCar = getVehicle()
-            if not activeCar or activeCar ~= driftCar or not chassis.Parent or not seat.Parent then
+            if not driftCar or not driftCar.Parent or not chassis.Parent or not seat.Parent then
                 break
             end
 
@@ -883,12 +894,12 @@ local function toggleDrift()
             local dt = math.clamp(now - lastUpdate, 0, 0.1)
             lastUpdate = now
 
-            local targetSteer = math.clamp(seat.SteerFloat, -1, 1)
+            local targetSteer, throttle = getLocalSeatInput(seat)
             if math.abs(targetSteer) < 0.025 then targetSteer = 0 end
             local blend = 1 - math.exp(-DRIFT.STEER_RESPONSE * dt)
             smoothedSteer += (targetSteer - smoothedSteer) * blend
 
-            local throttle = math.clamp(seat.ThrottleFloat, 0, 1)
+            
             local velocity = chassis.AssemblyLinearVelocity
             local horizontalSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
             local mass = getSafeMass(chassis)
@@ -974,8 +985,7 @@ local function toggleDrift2()
 
     drift2Coroutine = task.spawn(function()
         while isDrift2On do
-            local activeCar = getVehicle()
-            if not activeCar or activeCar ~= drift2Car or not chassis.Parent or not seat.Parent then
+            if not drift2Car or not drift2Car.Parent or not chassis.Parent or not seat.Parent then
                 break
             end
 
@@ -983,7 +993,7 @@ local function toggleDrift2()
             local dt = math.clamp(now - lastUpdate, 0, 0.1)
             lastUpdate = now
 
-            local targetSteer = math.clamp(seat.SteerFloat, -1, 1)
+            local targetSteer, throttle = getLocalSeatInput(seat)
             if math.abs(targetSteer) < 0.025 then targetSteer = 0 end
             local blend = 1 - math.exp(-DRIFT2.STEER_RESPONSE * dt)
             local blendedSteer = smoothedSteer + (targetSteer - smoothedSteer) * blend
@@ -994,7 +1004,7 @@ local function toggleDrift2()
                 maxSteerStep
             )
 
-            local throttle = math.clamp(seat.ThrottleFloat, 0, 1)
+            
             local velocity = chassis.AssemblyLinearVelocity
             local horizontalSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
             local mass = getSafeMass(chassis)
@@ -1063,7 +1073,7 @@ local function toggleLean()
 
     leanCoroutine = task.spawn(function()
         while isLeanOn do
-            local v = getVehicle(); if not v or v ~= leanCar or not bav.Parent then isLeanOn = false; break end
+            local v = leanCar; if not v or not v.Parent or not bav.Parent then isLeanOn = false; break end
             local ch = getChassis(v); if not ch then isLeanOn = false; break end
 
             local t = tick() - t0
@@ -1106,7 +1116,14 @@ end
 -- ==========================================
 local heartbeatConnection = RunService.Heartbeat:Connect(function()
     local v = getVehicle()
-    if v ~= currentCar then
+
+    -- Getting out of the seat is not a vehicle change.
+    -- Keep this car's ride height, tuning and active effects applied until
+    -- the player enters another car or the current car is actually removed.
+    local trackedCarRemoved = currentCar ~= nil and currentCar.Parent == nil
+    local enteredDifferentCar = v ~= nil and v ~= currentCar
+
+    if enteredDifferentCar or trackedCarRemoved then
         if isHydraOn then stopHydra() end
         if isSwayOn then stopSway() end
         if isLeanOn then stopLean() end
@@ -1115,6 +1132,7 @@ local heartbeatConnection = RunService.Heartbeat:Connect(function()
         if isWaveHopOn then stopWaveHop() end
         restoreSuspensionState()
         currentCar = v
+
         local hasCustomTuning = math.abs(selectedStiffnessScale - 1) > 0.001
             or math.abs(selectedDampingScale - 1) > 0.001
         if currentCar and (math.abs(selectedSuspensionOffset) > 0.001 or hasCustomTuning) then
